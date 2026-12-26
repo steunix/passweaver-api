@@ -249,8 +249,9 @@ export async function list (req, res, next) {
 
   // Split search string and create array for ':*' addition in ts_query
   const contains = []
-  if (search !== '') {
-    let sanitize = search.replaceAll(':', ' ')
+  let sanitize = search.trim()
+  if (sanitize !== '') {
+    sanitize = sanitize.replaceAll(':', ' ')
     sanitize = sanitize.replaceAll('&', ' ')
     sanitize = sanitize.replaceAll('*', ' ')
     sanitize = sanitize.replaceAll('|', ' ')
