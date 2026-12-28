@@ -6,7 +6,7 @@
  * @copyright (c) 2023-2025 - Stefano Rivoir <rs4000@gmail.com>
  */
 
-import { newId } from '../../../lib/id.mjs'
+import { newId, newUuid7 } from '../../../lib/id.mjs'
 import * as R from '../../../lib/response.mjs'
 import * as Events from '../../../lib/event.mjs'
 import * as Group from '../../../model/group.mjs'
@@ -18,7 +18,7 @@ import * as JV from '../../../lib/jsonvalidator.mjs'
 import * as Folder from '../../../model/folder.mjs'
 
 import { isReadOnly } from '../../../lib/auth.mjs'
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 
 /**
  * Get a group
@@ -37,9 +37,8 @@ export async function get (req, res, next) {
   const groupid = req.params.id
 
   // Search folder
-  const group = await DB.groups.findUnique({
-    where: { id: groupid }
-  })
+  let group = await PGDB.query('select * from groups where id=$1', [groupid])
+  group = group.rows[0] || null
 
   if (group === null) {
     res.status(R.NOT_FOUND).send(R.ko('Group not found'))
@@ -65,20 +64,11 @@ export async function list (req, res, next) {
   // Search group
   let groups
   if (req.query?.search) {
-    groups = await DB.groups.findMany({
-      where: {
-        description: { contains: req.query.search, mode: 'insensitive' }
-      },
-      orderBy: {
-        description: 'asc'
-      }
-    })
+    groups = await PGDB.query('select * from groups where description ilike $1 order by description asc', [`%${req.query.search}%`])
+    groups = groups.rows || []
   } else {
-    groups = await DB.groups.findMany({
-      orderBy: {
-        description: 'asc'
-      }
-    })
+    groups = await PGDB.query('select * from groups order by description asc')
+    groups = groups.rows || []
   }
 
   res.send(R.ok(groups))
@@ -100,36 +90,10 @@ export async function getUsers (req, res, next) {
   const id = req.params.id
 
   // Search group members
-  const users = await DB.groupsmembers.findMany({
-    where: { groupid: id },
-    select: {
-      users: {
-        select: {
-          id: true,
-          login: true,
-          lastname: true,
-          firstname: true,
-          locale: true,
-          authmethod: true,
-          active: true,
-          createdat: true,
-          updatedat: true
-        }
-      }
-    },
-    orderBy: {
-      users: {
-        lastname: 'asc'
-      }
-    }
-  })
+  let users = await PGDB.query('select u.id, u.login, u.lastname, u.firstname, u.locale, u.authmethod, u.active, u.createdat, u.updatedat from groupsmembers g join users u on g.userid=u.id where groupid=$1 order by u.lastname asc', [id])
+  users = users.rows || []
 
-  const data = []
-  for (const user of users) {
-    data.push(user.users)
-  }
-
-  res.send(R.ok(data))
+  res.send(R.ok(users))
 }
 
 /**
@@ -171,13 +135,7 @@ export async function create (req, res, next) {
 
   // Creates group
   const newid = newId()
-  await DB.groups.createMany({
-    data: [{
-      id: newid,
-      description: req.body.description,
-      parent: req.params.parent
-    }]
-  })
+  await PGDB.query('insert into groups (id, description, parent, updatedat) values ($1, $2, $3, current_timestamp)', [newid, req.body.description, req.params.parent])
 
   // Tree cache doesn't need to be reset, because the group is empty
   await Events.add(req.user, Const.EV_ACTION_CREATE, Const.EV_ENTITY_GROUP, newid)
@@ -248,10 +206,8 @@ export async function update (req, res, next) {
     }
 
     // New parent cannot be one of its current children, otherwise it would break the tree
-    const group = await DB.groups.findUnique({
-      where: { id: groupid },
-      select: { id: true }
-    })
+    let group = await PGDB.query('select id from groups where id=$1', [groupid])
+    group = group.rows[0] || null
 
     const children = await Group.children(group.id)
     if (children.find((elem) => { return elem.id === req.body.parent })) {
@@ -260,21 +216,21 @@ export async function update (req, res, next) {
     }
   }
 
-  const updateStruct = {}
+  const args = []
+  let sql = 'update groups set updatedat=current_timestamp '
   if (req.body.description) {
-    updateStruct.description = req.body.description
+    sql += ', description=$1 '
+    args.push(req.body.description)
   }
   if (groupFromURL) {
-    updateStruct.parent = groupFromURL
+    sql += ', parent=$' + (args.length + 1) + ' '
+    args.push(groupFromURL)
   }
 
   // Update group
-  await DB.groups.updateMany({
-    data: updateStruct,
-    where: {
-      id: groupid
-    }
-  })
+  sql += 'where id=$' + (args.length + 1)
+  args.push(groupid)
+  await PGDB.query(sql, args)
 
   await Events.add(req.user, Const.EV_ACTION_UPDATE, Const.EV_ENTITY_GROUP, groupid)
   await Cache.resetFoldersTree()
@@ -329,46 +285,36 @@ export async function remove (req, res, next) {
   }
 
   // Looks for children groups
-  const children = await DB.groups.findFirst({
-    where: { parent: groupid }
-  })
-  if (children !== null) {
+  let children = await PGDB.query('select id from groups where parent=$1', [groupid])
+  children = children.rows || []
+  if (children.length > 0) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('Group not empty'))
     return
   }
 
   // Looks for members
-  const members = await DB.groupsmembers.findFirst({
-    where: { groupid },
-    select: { id: true }
-  })
-  if (members !== null) {
+  let members = await PGDB.query('select id from groupsmembers where groupid=$1', [groupid])
+  members = members.rows || []
+  if (members.length > 0) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('Group has members'))
     return
   }
 
   // Delete user/groups
-  await DB.$transaction(async (tx) => {
-    await DB.groupsmembers.deleteMany({
-      where: {
-        groupid
-      }
-    })
+  try {
+    await PGDB.query('begin')
+    await PGDB.query('delete from groupsmembers where groupid=$1', [groupid])
 
     // Delete folder/groups
-    await DB.folderspermissions.deleteMany({
-      where: {
-        groupid
-      }
-    })
+    await PGDB.query('delete from folderspermissions where groupid=$1', [groupid])
 
     // Delete group
-    await DB.groups.delete({
-      where: {
-        id: groupid
-      }
-    })
-  })
+    await PGDB.query('delete from groups where id=$1', [groupid])
+    await PGDB.query('commit')
+  } catch (err) {
+    await PGDB.query('rollback')
+    throw err
+  }
 
   await Events.add(req.user, Const.EV_ACTION_DELETE, Const.EV_ENTITY_GROUP, groupid)
   await Cache.resetFoldersTree()
@@ -424,24 +370,15 @@ export async function addUser (req, res, next) {
   }
 
   // Checks if already associated
-  const ex = await DB.groupsmembers.findFirst({
-    where: {
-      groupid: group,
-      userid: user
-    },
-    select: { id: true }
-  })
-  if (ex !== null) {
+  let ex = await PGDB.query('select id from groupsmembers where groupid=$1 and userid=$2', [group, user])
+  ex = ex.rows || []
+  if (ex.length > 0) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('User is already in the group'))
     return
   }
 
-  await DB.groupsmembers.createMany({
-    data: [{
-      groupid: group,
-      userid: user
-    }]
-  })
+  const newId = newUuid7()
+  await PGDB.query('insert into groupsmembers (id, groupid, userid, updatedat) values ($1, $2, $3, current_timestamp)', [newId, group, user])
 
   await Events.add(req.user, Const.EV_ACTION_CREATE, Const.EV_ENTITY_GROUPMEMBERS, group, user)
 
@@ -497,23 +434,14 @@ export async function removeUser (req, res, next) {
   }
 
   // Checks if associated
-  const ex = await DB.groupsmembers.findFirst({
-    where: {
-      groupid: group,
-      userid: user
-    },
-    select: { id: true }
-  })
-  if (ex === null) {
+  let ex = await PGDB.query('select id from groupsmembers where groupid=$1 and userid=$2', [group, user])
+  ex = ex.rows || []
+  if (ex.length === 0) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('User is not in the group'))
     return
   }
 
-  await DB.groupsmembers.delete({
-    where: {
-      id: ex.id
-    }
-  })
+  await PGDB.query('delete from groupsmembers where id=$1', [ex[0].id])
 
   await Events.add(req.user, Const.EV_ACTION_DELETE, Const.EV_ENTITY_GROUPMEMBERS, group, user)
 

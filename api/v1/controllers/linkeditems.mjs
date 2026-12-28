@@ -17,7 +17,7 @@ import * as Metrics from '../../../lib/metrics.mjs'
 
 import { isAdmin, isReadOnly } from '../../../lib/auth.mjs'
 
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 
 /**
  * Create a linked item
@@ -73,9 +73,8 @@ export async function create (req, res, next) {
   }
 
   // Get linked item
-  const linkedItem = await DB.items.findUnique({
-    where: { id: req.body.linkeditemid }
-  })
+  let linkedItem = await PGDB.query('select * from items where id = $1', [req.body.linkeditemid])
+  linkedItem = linkedItem.rows[0] || null
 
   if (linkedItem === null) {
     res.status(R.NOT_FOUND).send(R.ko('Linked item not found'))
@@ -90,24 +89,11 @@ export async function create (req, res, next) {
 
   // Creates the item
   const newid = newId()
-  await DB.items.createMany({
-    data: [{
-      id: newid,
-      folderid: folder,
-      personal: false,
-      kmsid: null,
-      dek: null,
-      kekversion: null,
-      title: linkedItem.title,
-      type: null,
-      algo: null,
-      data: '.',
-      dataiv: '.',
-      dataauthtag: '.',
-      metadata: linkedItem.metadata,
-      linkeditemid: linkedItem.id
-    }]
-  })
+  await PGDB.query(
+    `insert into items (id, folderid, personal, kmsid, dek, kekversion, title, type, algo, data, dataiv, dataauthtag, metadata, linkeditemid, updatedat)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, current_timestamp)`,
+    [newid, folder, false, null, null, null, linkedItem.title, null, null, '.', '.', '.', linkedItem.metadata, linkedItem.id]
+  )
 
   // Update tsvector on original item
   await Item.updateFTS(req.body.linkeditemid)

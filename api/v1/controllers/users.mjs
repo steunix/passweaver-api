@@ -6,7 +6,7 @@
  * @copyright (c) 2023-2025 - Stefano Rivoir <rs4000@gmail.com>
  */
 
-import { newId } from '../../../lib/id.mjs'
+import { newId, newUuid7 } from '../../../lib/id.mjs'
 import * as R from '../../../lib/response.mjs'
 import * as Events from '../../../lib/event.mjs'
 import * as Const from '../../../lib/const.mjs'
@@ -18,7 +18,7 @@ import * as Folder from '../../../model/folder.mjs'
 
 import { isReadOnly } from '../../../lib/auth.mjs'
 
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 
 /**
  * Get a user
@@ -38,21 +38,11 @@ export async function get (req, res, next) {
   }
 
   // Search user
-  const user = await DB.users.findUnique({
-    where: { id: userid },
-    select: {
-      id: true,
-      login: true,
-      firstname: true,
-      lastname: true,
-      authmethod: true,
-      locale: true,
-      email: true,
-      active: true,
-      createdat: true,
-      updatedat: true
-    }
-  })
+  let user = await PGDB.query(
+    'select id, login, firstname, lastname, authmethod, locale, email, active, createdat, updatedat, personalsecret from users where id = $1',
+    [userid]
+  )
+  user = user.rows[0] || null
 
   if (user === null) {
     res.status(R.NOT_FOUND).send(R.ko('User not found'))
@@ -73,40 +63,27 @@ export async function get (req, res, next) {
  * @param {Function} next Express next callback
  */
 export async function list (req, res, next) {
-  let select = null
+  let select = 'id, login, lastname, firstname, authmethod, locale, email, secret, secretexpiresat, active, createdat, updatedat'
 
   // Must be admin
   if (!await Auth.isAdmin(req)) {
-    select = { id: true, login: true, firstname: true, lastname: true }
+    select = 'id, login, firstname, lastname'
   }
 
   // Search user
   let users
   if (req.query?.search) {
-    users = await DB.users.findMany({
-      select,
-      where: {
-        OR: [
-          { login: { contains: req.query.search, mode: 'insensitive' } },
-          { firstname: { contains: req.query.search, mode: 'insensitive' } },
-          { lastname: { contains: req.query.search, mode: 'insensitive' } },
-          { email: { contains: req.query.search, mode: 'insensitive' } }
-        ]
-      },
-      orderBy: {
-        lastname: 'asc'
-      }
-    })
+    users = await PGDB.query(
+      `select ${select} from users where login ilike $1 or firstname ilike $1 or lastname ilike $1 or email ilike $1 order by lastname asc`,
+      [`%${req.query.search}%`]
+    )
   } else {
-    users = await DB.users.findMany({
-      select,
-      orderBy: {
-        lastname: 'asc'
-      }
-    })
+    users = await PGDB.query(
+      `select ${select} from users order by lastname asc`
+    )
   }
 
-  res.send(R.ok(users))
+  res.send(R.ok(users.rows || []))
 }
 
 /**
@@ -126,23 +103,13 @@ export async function getGroups (req, res, next) {
     }
   }
 
-  const data = []
-
   // Search user's groups
-  const groups = await DB.groupsmembers.findMany({
-    where: { userid },
-    include: { groups: true },
-    orderBy: {
-      groups: {
-        description: 'asc'
-      }
-    }
-  })
+  const groups = await PGDB.query(
+    'select g.* from groupsmembers gm join groups g on gm.groupid = g.id where gm.userid = $1 order by g.description asc',
+    [userid]
+  )
 
-  for (const group of groups) {
-    data.push(group.groups)
-  }
-  res.send(R.ok(data))
+  res.send(R.ok(groups.rows || []))
 }
 
 /**
@@ -171,53 +138,56 @@ export async function create (req, res, next) {
   }
 
   // Check for login uniqueness
-  const login = await DB.users.findFirst({
-    where: { login: req.body.login.toLowerCase() },
-    select: { id: true }
-  })
-  if (login) {
+  const login = await PGDB.query(
+    'select id from users where login = $1',
+    [req.body.login.toLowerCase()]
+  )
+  if (login.rows.length > 0) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('Login already exist'))
     return
   }
 
   // Creates user
   const newUserId = newId()
-  await DB.$transaction(async (tx) => {
+  try {
     const hash = await Crypt.hashPassword(req.body.secret)
-    await DB.users.createMany({
-      data: [{
-        id: newUserId,
-        login: req.body.login.toLowerCase(),
-        firstname: req.body.firstname,
-        lastname: req.body?.lastname,
-        locale: req.body?.locale ?? 'en_US',
-        authmethod: req.body?.authmethod ?? 'local',
-        email: req.body.email.toLowerCase(),
-        secret: hash,
-        secretexpiresat: new Date(2050, 12, 31, 23, 59, 59)
-      }]
-    })
+
+    await PGDB.query('begin')
+    await PGDB.query(
+      'insert into users (id, login, firstname, lastname, locale, authmethod, email, secret, secretexpiresat, updatedat) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, current_timestamp)',
+      [
+        newUserId,
+        req.body.login.toLowerCase(),
+        req.body.firstname,
+        req.body?.lastname,
+        req.body?.locale ?? 'en_US',
+        req.body?.authmethod ?? 'local',
+        req.body.email.toLowerCase(),
+        hash,
+        new Date(2050, 12, 31, 23, 59, 59)
+      ]
+    )
 
     // Creates personal folder
     const newFolderId = newId()
-    await DB.folders.createMany({
-      data: [{
-        id: newFolderId,
-        description: req.body.login,
-        parent: Const.PW_FOLDER_PERSONALROOTID,
-        personal: true,
-        userid: newUserId
-      }]
-    })
+    await PGDB.query(
+      'insert into folders (id, description, parent, personal, userid, updatedat) values ($1, $2, $3, $4, $5, current_timestamp)',
+      [newFolderId, req.body.login, Const.PW_FOLDER_PERSONALROOTID, true, newUserId]
+    )
 
     // Add user to 'Everyone' group
-    await DB.groupsmembers.createMany({
-      data: [{
-        groupid: Const.PW_GROUP_EVERYONEID,
-        userid: newUserId
-      }]
-    })
-  })
+    const newGroupMemberId = newUuid7()
+    await PGDB.query(
+      'insert into groupsmembers (id, groupid, userid, updatedat) values ($1, $2, $3, current_timestamp)',
+      [newGroupMemberId, Const.PW_GROUP_EVERYONEID, newUserId]
+    )
+
+    await PGDB.query('commit')
+  } catch (err) {
+    await PGDB.query('rollback')
+    res.status(R.INTERNAL_SERVER_ERROR).send(R.ko('Failed to create user'))
+    return
+  }
 
   await Events.add(req.user, Const.EV_ACTION_CREATE, Const.EV_ENTITY_USER, newUserId)
   await Cache.resetFoldersTree()
@@ -264,9 +234,11 @@ export async function update (req, res, next) {
   }
 
   // Search user
-  const user = await DB.users.findUnique({
-    where: { id: userid }
-  })
+  let user = await PGDB.query(
+    'select * from users where id = $1',
+    [userid]
+  )
+  user = user.rows[0] || null
 
   if (user === null) {
     res.status(R.NOT_FOUND).send(R.ko('User not found'))
@@ -275,10 +247,11 @@ export async function update (req, res, next) {
 
   // Check for login uniqueness, if changed
   if (req.body.login && req.body.login !== user.login) {
-    const login = await DB.users.findFirst({
-      where: { login: req.body.login },
-      select: { id: true }
-    })
+    let login = await PGDB.query(
+      'select id from users where login = $1',
+      [req.body.login]
+    )
+    login = login.rows[0] || null
     if (login) {
       res.status(R.BAD_REQUEST).send(R.ko('Login already exist'))
       return
@@ -313,19 +286,23 @@ export async function update (req, res, next) {
   }
 
   // Updates user
-  await DB.users.updateMany({
-    data: updateStruct,
-    where: {
-      id: userid
-    }
-  })
+  let sql = 'update users set updatedat = current_timestamp, '
+  const setClauses = []
+  const values = []
+  let i = 1
+  for (const key in updateStruct) {
+    setClauses.push(`${key} = $${i}`)
+    values.push(updateStruct[key])
+    i++
+  }
+  sql += setClauses.join(', ')
+  sql += ` where id = $${i}`
+  values.push(userid)
+  await PGDB.query(sql, values)
 
   // If the user is being disabled, disable all API keys
   if (req.body.active === false) {
-    await DB.apikeys.updateMany({
-      where: { userid },
-      data: { active: false }
-    })
+    await PGDB.query('update apikeys set active = false where userid = $1', [userid])
   }
 
   await Events.add(req.user, Const.EV_ACTION_UPDATE, Const.EV_ENTITY_USER, userid)
@@ -357,9 +334,8 @@ export async function remove (req, res, next) {
   const userid = req.params.id
 
   // Search user
-  const user = await DB.users.findUnique({
-    where: { id: userid }
-  })
+  let user = await PGDB.query('select * from users where id = $1', [userid])
+  user = user.rows[0] || null
 
   if (user === null) {
     res.status(R.NOT_FOUND).send(R.ko('User not found'))
@@ -373,62 +349,52 @@ export async function remove (req, res, next) {
   }
 
   // Check there is no API key associated with the user
-  const apiKey = await DB.apikeys.findFirst({
-    where: { userid }
-  })
+  let apiKey = await PGDB.query('select id from apikeys where userid = $1 limit 1', [userid])
+  apiKey = apiKey.rows[0] || null
   if (apiKey) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('User has associated API keys'))
     return
   }
 
   // Delete user
-  await DB.$transaction(async (tx) => {
+  try {
+    await PGDB.query('begin')
+
     // Delete user groups
-    await DB.groupsmembers.deleteMany({
-      where: { userid }
-    })
+    await PGDB.query('delete from groupsmembers where userid = $1', [userid])
 
     // Delete settings
-    await DB.usersettings.deleteMany({
-      where: { userid }
-    })
+    await PGDB.query('delete from usersettings where userid = $1', [userid])
 
     // Delete favorites
-    await DB.itemsfav.deleteMany({
-      where: { userid }
-    })
+    await PGDB.query('delete from itemsfav where userid = $1', [userid])
 
     // Personal folders
-    const personal = await DB.folders.findMany({
-      where: { personal: true, userid },
-      select: { id: true }
-    })
+    let personal = await PGDB.query('select id from folders where personal = true and userid = $1', [userid])
+    personal = personal.rows || []
+
     for (const pers of personal) {
       // Delete items in full text search
-      await DB.$executeRaw`
-        delete from itemsfts where id in (select id from items where folderid = ${pers.id})`
+      await PGDB.query('delete from itemsfts where id in (select id from items where folderid = $1)', [pers.id])
 
       // Delete items in personal folder
-      await DB.items.deleteMany({
-        where: { folderid: pers.id }
-      })
+      await PGDB.query('delete from items where folderid = $1', [pers.id])
 
       // Delete personal folder
-      await DB.folders.delete({
-        where: { id: pers.id }
-      })
+      await PGDB.query('delete from folders where id = $1', [pers.id])
     }
 
     // Backup user
-    await DB.usersdeleted.createMany({
-      data: [user]
-    })
+    await PGDB.query('insert into usersdeleted (id, login, lastname, firstname, authmethod, locale, email, secret, secretexpiresat, personalsecret, personalkey, personalseed, active, createdat, updatedat) ' +
+      'select id, login, lastname, firstname, authmethod, locale, email, secret, secretexpiresat, personalsecret, personalkey, personalseed, active, createdat, updatedat from users where id = $1', [userid])
 
     // Delete user
-    await DB.users.delete({
-      where: { id: userid }
-    })
-  })
+    await PGDB.query('delete from users where id = $1', [userid])
+    await PGDB.query('commit')
+  } catch (err) {
+    await PGDB.query('rollback')
+    throw err
+  }
 
   await Events.add(req.user, Const.EV_ACTION_DELETE, Const.EV_ENTITY_USER, userid)
 

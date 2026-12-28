@@ -18,7 +18,7 @@ import * as Metrics from '../../../lib/metrics.mjs'
 
 import { isAdmin, isReadOnly } from '../../../lib/auth.mjs'
 
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 
 /**
  * Check if a personal secret has been set or used in a given session
@@ -32,10 +32,8 @@ async function checkPersonalAccess (req) {
     return valid ? 0 : R.UNAUTHORIZED
   }
 
-  const user = await DB.users.findUnique({
-    where: { id: req.user },
-    select: { personalsecret: true }
-  })
+  let user = await PGDB.query('select personalsecret from users where id=$1', [req.user])
+  user = user.rows[0] || null
 
   // User has not defined its personal secret yet
   if (user.personalsecret === null) {
@@ -75,9 +73,9 @@ export async function get (req, res, next) {
   }
 
   // Search item
-  const itemedata = await DB.itemsedata.findUnique({
-    where: { itemid }
-  })
+  let itemedata = await PGDB.query('select * from itemsedata where itemid=$1', [itemid])
+  itemedata = itemedata.rows[0] || null
+
   if (itemedata === null) {
     res.status(R.NOT_FOUND).send(R.ko('Item not found'))
     return
@@ -140,15 +138,16 @@ export async function list (req, res, next) {
     return
   }
 
-  const where = {}
+  const args = []
+  let sql = 'select * from itemsedata'
   if (userid) {
-    where.userid = userid
+    sql += ' where userid=$1'
+    args.push(userid)
   }
 
   // Search item enterprise data
-  const itemedata = await DB.itemsedata.findUnique({
-    where
-  })
+  let itemedata = await PGDB.query(sql, args)
+  itemedata = itemedata.rows || null
 
   if (itemedata === null) {
     res.status(R.NOT_FOUND).send(R.ko('Item not found'))
@@ -208,10 +207,8 @@ export async function create (req, res, next) {
   }
 
   const itemid = req.params.id
-  const item = await DB.items.findUnique({
-    where: { id: itemid },
-    select: { folderid: true, enterprise: true }
-  })
+  let item = await PGDB.query('select folderid, enterprise from items where id=$1', [itemid])
+  item = item.rows[0] || null
   if (item === null) {
     res.status(R.NOT_FOUND).send(R.ko('Item not found'))
     return
@@ -244,28 +241,26 @@ export async function create (req, res, next) {
   // Encrypt data using KMS
   const encData = await Item.encrypt(req.body.data)
 
-  await DB.$transaction(async (tx) => {
-    await DB.itemsedata.deleteMany({
-      where: {
-        itemid
-      }
-    })
+  try {
+    await PGDB.query('begin')
+    await PGDB.query('delete from itemsedata where itemid=$1', [itemid])
 
-    // Creates the item enterprise data
-    await DB.itemsedata.createMany({
-      data: [{
-        itemid,
-        userid: req.user,
-        kmsid: encData.kmsId,
-        dek: encData.dek,
-        kekversion: encData.kekversion,
-        data: encData.encrypted,
-        dataiv: encData.iv,
-        dataauthtag: encData.authTag,
-        algo: encData.algo
-      }]
-    })
-  })
+    await PGDB.query('insert into itemsedata (itemid, userid, kmsid, dek, kekversion, data, dataiv, dataauthtag, algo) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)', [
+      itemid,
+      req.user,
+      encData.kmsId,
+      encData.dek,
+      encData.kekversion,
+      encData.encrypted,
+      encData.iv,
+      encData.authTag,
+      encData.algo
+    ])
+    await PGDB.query('commit')
+  } catch (err) {
+    await PGDB.query('rollback')
+    throw err
+  }
 
   await Events.add(req.user, Const.EV_ACTION_CREATE, Const.EV_ENTITY_ITEMEDATA, itemid)
   Metrics.counterInc(Const.METRICS_ITEMS_CREATED)

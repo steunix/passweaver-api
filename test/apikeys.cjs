@@ -7,7 +7,7 @@ describe('API keys', () => {
     const res1 = await global.agent
       .post(`${global.host}/api/v1/apikeys`)
       .set('Authorization', `Bearer ${global.adminJWT}`)
-      .send({ description: 'test api key', userid: '0', expiresat: '2050-01-01', active: true, ipwhitelist: '192.160.0.0/24,fd44:9ba1:1234:aa1b::/64', timewhitelist: 'MON:0100-0200,TUE:0200-0300' })
+      .send({ description: 'test api key', userid: '0', expiresat: '2055-12-01', active: true, ipwhitelist: '192.160.0.0/24,fd44:9ba1:1234:aa1b::/64', timewhitelist: 'MON:0100-0200,TUE:0200-0300' })
       .catch(v => v)
 
     assert.strictEqual(res1.status, 201)
@@ -19,6 +19,11 @@ describe('API keys', () => {
       .catch(v => v)
 
     assert.strictEqual(res2.status, 200)
+    assert.strictEqual(res2.body.data.description, 'test api key')
+    assert.strictEqual(res2.body.data.userid, '0')
+    assert.strictEqual(res2.body.data.active, true)
+    assert.strictEqual(res2.body.data.ipwhitelist, '192.160.0.0/24,fd44:9ba1:1234:aa1b::/64')
+    assert.strictEqual(res2.body.data.timewhitelist, 'MON:0100-0200,TUE:0200-0300')
 
     const res3 = await agent
       .delete(`${global.host}/api/v1/apikeys/${apikId}`)
@@ -157,11 +162,20 @@ describe('API keys', () => {
     assert.strictEqual(res2.status, 200)
 
     const res3 = await agent
-      .delete(`${global.host}/api/v1/apikeys/${apikId}`)
+      .get(`${global.host}/api/v1/apikeys/${apikId}`)
       .set('Authorization', `Bearer ${global.adminJWT}`)
       .catch(v => v)
 
     assert.strictEqual(res3.status, 200)
+    assert.strictEqual(res3.body.data.active, false)
+    assert.strictEqual(res3.body.data.userid, '0')
+
+    const res4 = await agent
+      .delete(`${global.host}/api/v1/apikeys/${apikId}`)
+      .set('Authorization', `Bearer ${global.adminJWT}`)
+      .catch(v => v)
+
+    assert.strictEqual(res4.status, 200)
   })
 
   it('Update API key unauthorized', async () => {

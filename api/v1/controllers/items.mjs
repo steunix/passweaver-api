@@ -6,8 +6,6 @@
  * @copyright (c) 2023-2025 - Stefano Rivoir <rs4000@gmail.com>
  */
 
-import { Prisma } from '../../../generated/prisma/index.js'
-
 import { newId } from '../../../lib/id.mjs'
 import * as R from '../../../lib/response.mjs'
 import * as Auth from '../../../lib/auth.mjs'
@@ -22,7 +20,7 @@ import * as Metrics from '../../../lib/metrics.mjs'
 
 import { isAdmin, isReadOnly } from '../../../lib/auth.mjs'
 
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 
 /**
  * Check if a personal secret has been set or used in a given session
@@ -36,10 +34,8 @@ async function checkPersonalAccess (req) {
     return valid ? 0 : R.UNAUTHORIZED
   }
 
-  const user = await DB.users.findUnique({
-    where: { id: req.user },
-    select: { personalsecret: true }
-  })
+  let user = await PGDB.query('select personalsecret from users where id=$1', [req.user])
+  user = user.rows[0]
 
   // User has not defined its personal secret yet
   if (user.personalsecret === null) {
@@ -79,10 +75,8 @@ export async function get (req, res, next) {
   }
 
   // Search item
-  let item
-  item = await DB.items.findUnique({
-    where: { id: itemid }
-  })
+  let item = await PGDB.query('select * from items where id=$1', [itemid])
+  item = item.rows[0] || null
 
   if (item === null) {
     res.status(R.NOT_FOUND).send(R.ko('Item not found'))
@@ -102,9 +96,9 @@ export async function get (req, res, next) {
   if (item.linkeditemid) {
     sourceItemId = item.linkeditemid
     originalItem = item
-    item = await DB.items.findUnique({
-      where: { id: item.linkeditemid }
-    })
+
+    item = await PGDB.query('select * from items where id=$1', [item.linkeditemid])
+    item = item.rows[0] || null
   }
 
   // If personal item, ensure personal password has been set and activated
@@ -138,14 +132,7 @@ export async function get (req, res, next) {
   item.favorite = await Item.isFavorite(itemid, req.user)
 
   // Update last accessed on item
-  await DB.items.update({
-    data: {
-      accessedat: new Date()
-    },
-    where: {
-      id: itemid
-    }
-  })
+  await PGDB.query('update items set accessedat=current_timestamp where id=$1', [itemid])
 
   // If linked item, update the linked item id with the input one
   if (originalItem) {
@@ -155,10 +142,9 @@ export async function get (req, res, next) {
   }
 
   // Get all linked items
-  const linkedItems = await DB.items.findMany({
-    where: { linkeditemid: item.id },
-    select: { id: true }
-  })
+  let linkedItems = await PGDB.query('select id from items where linkeditemid=$1', [item.id])
+  linkedItems = linkedItems.rows || []
+
   const linkedItemsIds = []
   for (const linked of linkedItems) {
     linkedItemsIds.push(linked.id)
@@ -217,10 +203,8 @@ export async function list (req, res, next) {
       return
     }
 
-    const fld = await DB.folders.findUnique({
-      where: { id: folder },
-      select: { personal: true }
-    })
+    let fld = await PGDB.query('select personal from folders where id=$1', [folder])
+    fld = fld.rows[0] || null
 
     // Admin can see all folders, but cannot access any personal folder
     if (fld.personal && req.user === Const.PW_USER_ADMINID) {
@@ -264,9 +248,10 @@ export async function list (req, res, next) {
   const tsquery = contains.join(' & ')
 
   // Search folder
-  const folderList = folders.map(folders => folders)
+  const folderList = folders.map((f, i) => `'${f}'`).join(',')
 
-  const items = await DB.$queryRaw`
+  const args = [req.user]
+  let sql = `
     select i.id, i.folderid, i.type, i.title, i.metadata, i.createdat, i.updatedat, i.personal, i.linkeditemid, f.description folderdescription, t.description typedescription, t.icon, t.id typeid,
       case when fav.id is not null then true else false end as favorite,
       i.enterprise,
@@ -280,19 +265,52 @@ export async function list (req, res, next) {
     on     t.id = i.type
     left   join itemsfav fav
     on     fav.itemid = i.id
-    and    fav.userid = ${req.user}
-    where  i.folderid in (${Prisma.join(folderList)})
-    ${tsquery && folder ? Prisma.sql` and fts.fts_vectoritem @@ to_tsquery('simple',${tsquery})` : Prisma.empty}
-    ${tsquery && !folder ? Prisma.sql` and fts.fts_vectorfull @@ to_tsquery('simple',${tsquery})` : Prisma.empty}
-    ${type ? Prisma.sql` and i.type=${type}::uuid` : Prisma.empty}
-    ${favorite === 'true' ? Prisma.sql` and fav.id is not null ` : Prisma.empty}
-    ${favorite === 'false' ? Prisma.sql` and fav.id is null ` : Prisma.empty}
-    order  by
-    ${tsquery && folder ? Prisma.sql` ts_rank(fts.fts_vectoritem, to_tsquery('simple',${tsquery})) ` : Prisma.empty}
-    ${tsquery && !folder ? Prisma.sql` ts_rank(fts.fts_vectorfull, to_tsquery('simple',${tsquery})) ` : Prisma.empty}
-    ${!tsquery ? Prisma.sql` i.title ` : Prisma.empty}
-    ${folder ? Prisma.empty : Prisma.sql` limit ${limit}`}
-    `
+    and    fav.userid = $1
+    where  i.folderid in (${folderList}) `
+
+  if (tsquery && folder) {
+    sql += ` and fts.fts_vectoritem @@ to_tsquery('simple',$${args.length + 1})`
+    args.push(tsquery)
+  }
+
+  if (tsquery && !folder) {
+    sql += ` and fts.fts_vectorfull @@ to_tsquery('simple',$${args.length + 1})`
+    args.push(tsquery)
+  }
+
+  if (type) {
+    sql += ` and i.type=$${args.length + 1}::uuid`
+    args.push(type)
+  }
+
+  if (favorite === 'true') {
+    sql += ' and fav.id is not null '
+  }
+
+  if (favorite === 'false') {
+    sql += ' and fav.id is null '
+  }
+
+  sql += ' order by '
+  if (tsquery && folder) {
+    sql += ` ts_rank(fts.fts_vectoritem, to_tsquery('simple',$${args.length + 1})) `
+    args.push(tsquery)
+  }
+  if (tsquery && !folder) {
+    sql += ` ts_rank(fts.fts_vectorfull, to_tsquery('simple',$${args.length + 1})) `
+    args.push(tsquery)
+  }
+
+  if (!tsquery) {
+    sql += ' i.title '
+  }
+
+  if (!folder) {
+    sql += ` limit ${limit}`
+  }
+
+  let items = await PGDB.query(sql, args)
+  items = items.rows
 
   if (items.length === 0) {
     res.status(R.NOT_FOUND).send(R.ko('No item found'))
@@ -373,10 +391,8 @@ export async function create (req, res, next) {
 
   // If type is specified, check that it exists
   if (req?.body?.type) {
-    const itemtype = await DB.itemtypes.findUnique({
-      where: { id: req.body.type },
-      select: { id: true }
-    })
+    let itemtype = await PGDB.query('select id from itemtypes where id = $1', [req.body.type])
+    itemtype = itemtype.rows[0] || null
     if (itemtype === null) {
       res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('Specified type does not exist'))
       return
@@ -393,24 +409,22 @@ export async function create (req, res, next) {
 
   // Creates the item
   const newid = newId()
-  await DB.items.createMany({
-    data: [{
-      id: newid,
-      folderid: folder,
-      personal,
-      enterprise: false,
-      kmsid: encData.kmsId,
-      dek: encData.dek,
-      kekversion: encData.kekversion,
-      title: req.body.title,
-      type: req?.body?.type || null,
-      algo: encData.algo,
-      data: encData.encrypted,
-      dataiv: encData.iv,
-      dataauthtag: encData.authTag,
-      metadata: req.body.metadata
-    }]
-  })
+  await PGDB.query('insert into items (id, folderid, personal, enterprise, kmsid, dek, kekversion, title, type, algo, data, dataiv, dataauthtag, metadata, updatedat) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, current_timestamp)', [
+    newid,
+    folder,
+    personal,
+    false,
+    encData.kmsId,
+    encData.dek,
+    encData.kekversion,
+    req.body.title,
+    req?.body?.type || null,
+    encData.algo,
+    encData.encrypted,
+    encData.iv,
+    encData.authTag,
+    req.body.metadata
+  ])
 
   // Update tsvector
   await Item.updateFTS(newid)
@@ -449,9 +463,8 @@ export async function update (req, res, next) {
   const itemid = req.params.id
 
   // Search item
-  const item = await DB.items.findUnique({
-    where: { id: itemid }
-  })
+  let item = await PGDB.query('select * from items where id = $1', [itemid])
+  item = item.rows[0] || null
 
   if (item === null) {
     res.status(R.NOT_FOUND).send(R.ko('Item not found'))
@@ -509,10 +522,8 @@ export async function update (req, res, next) {
 
   // If the folder is changing, check if the new folder is personal
   if (folderChanged) {
-    const newFolder = await DB.folders.findUnique({
-      where: { id: folderFromURL },
-      select: { personal: true }
-    })
+    let newFolder = await PGDB.query('select personal from folders where id = $1', [folderFromURL])
+    newFolder = newFolder.rows[0] || null
 
     // If the new folder is personal, check if the user has access to it
     if (newFolder.personal) {
@@ -531,10 +542,8 @@ export async function update (req, res, next) {
 
   // If type is specified, check that it exists
   if (req?.body?.type) {
-    const itemtype = await DB.itemtypes.findUnique({
-      where: { id: req.body.type },
-      select: { id: true }
-    })
+    let itemtype = await PGDB.query('select id from itemtypes where id = $1', [req.body.type])
+    itemtype = itemtype.rows[0] || null
     if (itemtype === null) {
       res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('Specified type does not exist'))
       return
@@ -624,12 +633,20 @@ export async function update (req, res, next) {
   }
 
   if (changedFields.length) {
-    await DB.items.updateMany({
-      data: updateStruct,
-      where: {
-        id: itemid
-      }
-    })
+    let sql = 'update items set updatedat = current_timestamp, '
+    const setClauses = []
+    const values = []
+    let i = 1
+    for (const key in updateStruct) {
+      setClauses.push(`${key} = $${i}`)
+      values.push(updateStruct[key])
+      i++
+    }
+    sql += setClauses.join(', ')
+    sql += ` where id = $${i}`
+    values.push(itemid)
+    await PGDB.query(sql, values)
+
     Metrics.counterInc(Const.METRICS_ITEMS_UPDATED)
     await Events.add(req.user, Const.EV_ACTION_UPDATE, Const.EV_ENTITY_ITEM, itemid, null, `Updated: ${changedFields.join(',')}`)
   }
@@ -675,9 +692,8 @@ export async function remove (req, res, next) {
 
   // Search item
   let item
-  item = await DB.items.findUnique({
-    where: { id: req.params.id }
-  })
+  item = await PGDB.query('select * from items where id = $1', [req.params.id])
+  item = item.rows[0] || null
 
   if (item === null) {
     res.status(R.NOT_FOUND).send(R.ko('Item not found'))
@@ -688,16 +704,13 @@ export async function remove (req, res, next) {
   let originalItem = null
   if (item.linkeditemid) {
     originalItem = item
-    item = await DB.items.findUnique({
-      where: { id: item.linkeditemid }
-    })
+    item = await PGDB.query('select * from items where id = $1', [item.linkeditemid])
+    item = item.rows[0] || null
   }
 
   // Search folder
-  const folder = await DB.folders.findUnique({
-    where: { id: item.folderid },
-    select: { id: true }
-  })
+  let folder = await PGDB.query('select id from folders where id = $1', [item.folderid])
+  folder = folder.rows[0] || null
 
   if (folder === null) {
     res.status(R.NOT_FOUND).send(R.ko('Folder not found'))
@@ -721,13 +734,13 @@ export async function remove (req, res, next) {
   }
 
   // Delete item and move it to deleted items table
-  await DB.$transaction(async (tx) => {
+  try {
+    await PGDB.query('begin')
     // If a non linked item, first delete any linked item, then the item itself
     if (originalItem === null) {
       // Find any linked item
-      const linkedItems = await DB.items.findMany({
-        where: { linkeditemid: item.id }
-      })
+      let linkedItems = await PGDB.query('select * from items where linkeditemid = $1', [item.id])
+      linkedItems = linkedItems.rows || []
       for (const linked of linkedItems) {
         await hardDelete(linked, req.user)
       }
@@ -738,7 +751,11 @@ export async function remove (req, res, next) {
     if (originalItem !== null) {
       await hardDelete(originalItem, req.user)
     }
-  })
+    await PGDB.query('commit')
+  } catch (err) {
+    await PGDB.query('rollback')
+    throw err
+  }
 
   res.send(R.ok())
 }
@@ -748,36 +765,20 @@ export async function remove (req, res, next) {
  * @param {Object} item Item recordset
  */
 async function hardDelete (item, user) {
-  await DB.itemsdeleted.createMany({
-    data: [item]
-  })
-
-  await DB.itemsfts.delete({
-    where: {
-      id: item.id
-    }
-  })
-
-  await DB.itemsfav.deleteMany({
-    where: {
-      itemid: item.id
-    }
-  })
-
-  await DB.itemsedata.deleteMany({
-    where: {
-      itemid: item.id
-    }
-  })
-
-  await DB.items.delete({
-    where: {
-      id: item.id
-    }
-  })
-
-  await Events.add(user, Const.EV_ACTION_DELETE, Const.EV_ENTITY_ITEM, item.id)
-  Metrics.counterInc(Const.METRICS_ITEMS_DELETED)
+  try {
+    await PGDB.query('begin')
+    await PGDB.query('insert into itemsdeleted (id, folderid, linkeditemid, personal, type, title, kmsid, dek, kekversion, data, dataiv, dataauthtag, algo, metadata, createdat, updatedat, accessedat, enterprise) select id, folderid, linkeditemid, personal, type, title, kmsid, dek, kekversion, data, dataiv, dataauthtag, algo, metadata, createdat, updatedat, accessedat, enterprise from items where id = $1', [item.id])
+    await PGDB.query('delete from itemsfts where id = $1', [item.id])
+    await PGDB.query('delete from itemsfav where itemid = $1', [item.id])
+    await PGDB.query('delete from itemsedata where itemid = $1', [item.id])
+    await PGDB.query('delete from items where id = $1', [item.id])
+    await Events.add(user, Const.EV_ACTION_DELETE, Const.EV_ENTITY_ITEM, item.id)
+    Metrics.counterInc(Const.METRICS_ITEMS_DELETED)
+    await PGDB.query('commit')
+  } catch (err) {
+    await PGDB.query('rollback')
+    throw err
+  }
 }
 
 /**
@@ -803,10 +804,8 @@ export async function clone (req, res, next) {
   const itemid = req.params.id
 
   // Search item
-  let item
-  item = await DB.items.findUnique({
-    where: { id: itemid }
-  })
+  let item = await PGDB.query('select * from items where id = $1', [itemid])
+  item = item.rows[0] || null
 
   if (item === null) {
     res.status(R.NOT_FOUND).send(R.ko('Item not found'))
@@ -815,9 +814,8 @@ export async function clone (req, res, next) {
 
   // If linked item, get the original
   if (item.linkeditemid) {
-    item = await DB.items.findUnique({
-      where: { id: item.linkeditemid }
-    })
+    item = await PGDB.query('select * from items where id = $1', [item.linkeditemid])
+    item = item.rows[0] || null
   }
 
   // Check write permissions on folder
@@ -863,9 +861,21 @@ export async function clone (req, res, next) {
     metadata: item.metadata
   }
 
-  await DB.items.createMany({
-    data: [newItem]
-  })
+  await PGDB.query('insert into items (id, personal, enterprise, folderid, title, kmsid, dek, type, algo, data, dataiv, dataauthtag, metadata, updatedat) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, current_timestamp)', [
+    newItem.id,
+    newItem.personal,
+    newItem.enterprise,
+    newItem.folderid,
+    newItem.title,
+    newItem.kmsid,
+    newItem.dek,
+    newItem.type,
+    newItem.algo,
+    newItem.data,
+    newItem.dataiv,
+    newItem.dataauthtag,
+    newItem.metadata
+  ])
 
   // Update tsvector
   await Item.updateFTS(newid)
@@ -897,10 +907,8 @@ export async function passwordRead (req, res, next) {
   const itemid = req.params.id
 
   // Check if item exists, and get linked item
-  const item = await DB.items.findUnique({
-    where: { id: itemid },
-    select: { linkeditemid: true, folderid: true }
-  })
+  const itemResult = await PGDB.query('select linkeditemid, folderid from items where id = $1', [itemid])
+  const item = itemResult.rows[0] || null
   if (item === null) {
     res.status(R.NOT_FOUND).send(R.ko('Item not found'))
     return
@@ -933,10 +941,8 @@ export async function passwordCopied (req, res, next) {
   const itemid = req.params.id
 
   // Check if item exists, and get linked item
-  const item = await DB.items.findUnique({
-    where: { id: itemid },
-    select: { linkeditemid: true, folderid: true }
-  })
+  const itemResult = await PGDB.query('select linkeditemid, folderid from items where id = $1', [itemid])
+  const item = itemResult.rows[0] || null
   if (item === null) {
     res.status(R.NOT_FOUND).send(R.ko('Item not found'))
     return

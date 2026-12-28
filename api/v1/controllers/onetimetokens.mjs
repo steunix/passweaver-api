@@ -7,7 +7,7 @@
  */
 
 import * as R from '../../../lib/response.mjs'
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 import * as Crypt from '../../../lib/crypt.mjs'
 import * as Config from '../../../lib/config.mjs'
 import * as Events from '../../../lib/event.mjs'
@@ -43,18 +43,17 @@ export async function get (req, res, next) {
   }
 
   // Delete expired items
-  await DB.onetimetokens.deleteMany({
-    where: {
-      expiresat: {
-        lte: new Date()
-      }
-    }
-  })
+  await PGDB.query(
+    'delete from onetimetokens where expiresat <= $1',
+    [new Date()]
+  )
 
   // Search token
-  const ottoken = await DB.onetimetokens.findUnique({
-    where: { token: tokenid }
-  })
+  let ottoken = await PGDB.query(
+    'select * from onetimetokens where token = $1',
+    [tokenid]
+  )
+  ottoken = ottoken.rows[0] || null
 
   if (ottoken === null) {
     res.status(R.NOT_FOUND).send(R.ko('Token not found'))
@@ -98,9 +97,11 @@ export async function get (req, res, next) {
   // Item share
   if (ottoken.type === 1) {
     // Get item relevant fields
-    const item = await DB.items.findUnique({
-      where: { id: ottoken.itemid }
-    })
+    let item = await PGDB.query(
+      'select * from items where id = $1',
+      [ottoken.itemid]
+    )
+    item = item.rows[0] || null
     if (item === null) {
       res.status(R.NOT_FOUND).send(R.ko('Item not found'))
       return
@@ -117,9 +118,10 @@ export async function get (req, res, next) {
   }
 
   // Delete token
-  await DB.onetimetokens.deleteMany({
-    where: { token: tokenid }
-  })
+  await PGDB.query(
+    'delete from onetimetokens where token = $1',
+    [tokenid]
+  )
 
   if (ottoken.type === 0) {
     await Events.add(req.user, Const.EV_ACTION_READ, Const.EV_ENTITY_ONETIMESECRET, ottoken.id)
@@ -172,13 +174,10 @@ export async function create (req, res, next) {
   }
 
   // Delete expired items
-  await DB.onetimetokens.deleteMany({
-    where: {
-      expiresat: {
-        lte: new Date()
-      }
-    }
-  })
+  await PGDB.query(
+    'delete from onetimetokens where expiresat <= $1',
+    [new Date()]
+  )
 
   // Creates the token
   const newToken = Crypt.randomString(20)
@@ -202,9 +201,11 @@ export async function create (req, res, next) {
   }
 
   const newid = newUuid7()
-  await DB.onetimetokens.createMany({
-    data: [newdata]
-  })
+  await PGDB.query(
+    `insert into onetimetokens (id, token, type, scope, expiresat, userid, itemid, kmsid, dek, kekversion, data, dataiv, dataauthtag, updatedat)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, current_timestamp)`,
+    [newid, newToken, req.body.type, req.body.scope, newdata.expiresat, newdata.userid, newdata.itemid, newdata.kmsid, newdata.dek, newdata.kekversion, newdata.data, newdata.dataiv, newdata.dataauthtag]
+  )
 
   if (req.body.type === Const.OTT_TYPE_SECRET) {
     await Events.add(req.user, Const.EV_ACTION_CREATE, Const.EV_ENTITY_ONETIMESECRET, newid)

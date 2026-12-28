@@ -9,7 +9,7 @@
 import * as Cache from '../lib/cache.mjs'
 import * as Item from './item.mjs'
 import * as Const from '../lib/const.mjs'
-import DB from '../lib/db.mjs'
+import { PGDB } from '../lib/db.mjs'
 
 /**
  * Return true if the folder exists
@@ -17,11 +17,8 @@ import DB from '../lib/db.mjs'
  * @returns
  */
 export async function exists (id) {
-  const folder = await DB.folders.findUnique({
-    where: { id },
-    select: { id: true }
-  })
-  return (folder !== null)
+  const res = await PGDB.query('select id from folders where id=$1', [id])
+  return res.rows.length > 0
 }
 
 /**
@@ -51,12 +48,12 @@ export async function parents (id, foldersRecordset) {
 
   // If no recordset is provided, query the DB
   if (!foldersRecordset) {
-    const pFolders = await DB.$queryRaw`
+    const foldersRecordset = await PGDB.query(`
       with recursive folder_parents as
       (
         select 1 as level, *
         from   folders ffolder
-        where  ffolder.id=${id}
+        where  ffolder.id=$1
         union all
         select fchild.level+1 as level, fparent.*
         from   folders fparent
@@ -65,7 +62,8 @@ export async function parents (id, foldersRecordset) {
      )
       select * from folder_parents
       order by level, description
-    `
+    `, [id])
+    const pFolders = foldersRecordset.rows
     return pFolders
   }
 
@@ -127,12 +125,12 @@ export async function children (id, foldersRecordset) {
   const ret = []
 
   if (!foldersRecordset) {
-    const pFolders = await DB.$queryRaw`
+    const pFolders = await PGDB.query(`
       with recursive folder_tree as
       (
         select 1 as level, *
         from   folders froot
-        where  froot.id=${id}
+        where  froot.id=$1
         union all
         select fparent.level+1 as level, fchild.*
         from   folders fchild
@@ -140,9 +138,9 @@ export async function children (id, foldersRecordset) {
         on     fchild.parent = fparent.id
      )
       select * from folder_tree
-      where  id!=${id}
-      order  by level, parent, description`
-    return pFolders
+      where  id!=$1
+      order  by level, parent, description`, [id])
+    return pFolders.rows
   }
 
   const folders = foldersRecordset
@@ -190,12 +188,12 @@ export async function permissions (id, user, useCache) {
   }
 
   // Extracts the parents, and all the permissions for any group where user is a member
-  const pPerms = await DB.$queryRaw`
+  const pPerms = await PGDB.query(`
     with recursive folder_parents as
     (
       select 1 as level, ffolder.id, ffolder.parent
       from   folders ffolder
-      where  ffolder.id=${id}
+      where  ffolder.id=$1
       union all
       select fchild.level+1 as level, fparent.id, fparent.parent
       from   folders fparent
@@ -208,24 +206,22 @@ export async function permissions (id, user, useCache) {
     on     p.folderid = f.id
     join   groupsmembers m
     on     p.groupid = m.groupid
-    where  m.userid = ${user}
-    order  by level`
+    where  m.userid = $2
+    order  by level`, [id, user])
 
   // No perms?
-  if (pPerms.length === 0) {
+  if (pPerms.rows.length === 0) {
     // The above query does not find personal folders, for which there is no explicit permission
-    const folder = await DB.folders.findUnique({
-      where: { id },
-      select: { personal: true, userid: true }
-    })
-    if (folder.personal && folder.userid === user) {
+    const res = await PGDB.query('select personal, userid from folders where id=$1', [id])
+    const folder = res.rows[0] || null
+    if (folder && folder.personal && folder.userid === user) {
       ret.read = true
       ret.write = true
     }
     return ret
   }
 
-  for (const perm of pPerms) {
+  for (const perm of pPerms.rows) {
     ret.read = ret.read || perm.read
     ret.write = ret.write || perm.write
 
@@ -253,12 +249,12 @@ export async function groupPermissions (folderid, groupid) {
   }
 
   // Extracts the parents
-  const pPerms = await DB.$queryRaw`
+  const pPerms = await PGDB.query(`
     with recursive folder_parents as
     (
       select 1 as level, ffolder.id, ffolder.parent
       from   folders ffolder
-      where  ffolder.id=${folderid}
+      where  ffolder.id=$1
       union all
       select fchild.level+1 as level, fparent.id, fparent.parent
       from   folders fparent
@@ -269,10 +265,10 @@ export async function groupPermissions (folderid, groupid) {
     from   folder_parents f
     join   folderspermissions p
     on     p.folderid = f.id
-    where  p.groupid = ${groupid}
-    order  by level`
+    where  p.groupid = $2
+    order  by level`, [folderid, groupid])
 
-  for (const perm of pPerms) {
+  for (const perm of pPerms.rows) {
     ret.read = ret.read || perm.read
     ret.write = ret.write || perm.write
 
@@ -296,11 +292,12 @@ export async function userTree (user) {
   }
 
   // Get folders for cache
-  const allFolders = await DB.folders.findMany()
+  const res = await PGDB.query('select * from folders')
+  const allFolders = res.rows
 
   // Explicitly allowed folders, plus personal folder. The result must be ordered by tree level,
   // because permissions are inherited from parents to children and they must be processed in order
-  const readFolders = await DB.$queryRaw`
+  const readFolders = await PGDB.query(`
     with tree as (
       with recursive folder_tree as
       (
@@ -327,20 +324,20 @@ export async function userTree (user) {
     join   tree t
     on     t.id = f.id
     where  p.read = true
-    and    ug.userid = ${user}
+    and    ug.userid = $1
     union
     select 0,pf.*, true, true
     from   folders pf
     where  pf.personal = true
-    and    pf.userid = ${user}
-    order  by level`
+    and    pf.userid = $1
+    order  by level`, [user])
 
   // For each allowed folder, add all parents and children
   const readable = new Map()
   const writable = new Map()
   const data = []
   const added = new Map()
-  for (const folder of readFolders) {
+  for (const folder of readFolders.rows) {
     const achildren = await children(folder.id, allFolders)
     const aparents = await parents(folder.id, allFolders)
 
@@ -422,26 +419,27 @@ export async function userTree (user) {
  */
 export async function groupTree (group) {
   // Get folders for cache
-  const allFolders = await DB.folders.findMany()
+  let allFolders = await PGDB.query('select * from folders')
+  allFolders = allFolders.rows
 
   // Explicitly allowed folders
-  const readFolders = await DB.$queryRaw`
+  const readFolders = await PGDB.query(`
     select f.*
     from   folders f
     join   folderspermissions p
     on     f.id = p.folderid
     join   groups g
     on     g.id = p.groupid
-    where  p.groupid = ${group}
+    where  p.groupid = $1
     and    p.read = true
-    and    f.id != ${Const.PW_FOLDER_PERSONALROOTID}
+    and    f.id != $2
     and    f.personal = false
-    `
+    `, [group, Const.PW_FOLDER_PERSONALROOTID])
 
   // For each allowed folder, add all parents and children
   const data = []
   const added = new Map()
-  for (const folder of readFolders) {
+  for (const folder of readFolders.rows) {
     const achildren = await children(folder.id, allFolders)
     const aparents = await parents(folder.id, allFolders)
 
@@ -495,12 +493,9 @@ export async function updateFTS (id) {
   cfolders.push({ id })
 
   for (const f of cfolders) {
-    const items = await DB.items.findMany({
-      where: { folderid: f.id },
-      select: { id: true }
-    })
+    const items = await PGDB.query('select id from items where folderid = $1', [f.id])
 
-    for (const i of items) {
+    for (const i of items.rows) {
       await Item.updateFTS(i.id)
     }
   }

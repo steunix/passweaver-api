@@ -18,7 +18,7 @@ import * as APIKey from '../../../model/apikey.mjs'
 import { isAdmin, isReadOnly } from '../../../lib/auth.mjs'
 import { newUuid7 } from '../../../lib/id.mjs'
 
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 
 /**
  * Get API key
@@ -37,10 +37,8 @@ export async function get (req, res, next) {
   }
 
   // Search API key
-  const apik = await DB.apikeys.findUnique({
-    where: { id: apiid },
-    select: { id: true, description: true, userid: true, expiresat: true, active: true, createdat: true, updatedat: true, lastusedat: true, ipwhitelist: true, timewhitelist: true }
-  })
+  let apik = await PGDB.query('select * from apikeys where id=$1', [apiid])
+  apik = apik.rows[0]
 
   if (!apik) {
     res.status(R.NOT_FOUND).send(R.ko('API key not found'))
@@ -125,24 +123,11 @@ export async function create (req, res, next) {
   const encsecret = await KMS.encrypt(secret, 'aes-256-gcm')
 
   const newid = newUuid7()
-  await DB.apikeys.createMany({
-    data: [{
-      id: newid,
-      secret: encsecret.encrypted,
-      secretiv: encsecret.iv,
-      secretauthtag: encsecret.authTag,
-      algorithm: encsecret.algo,
-      kmsid: encsecret.kmsId,
-      dek: encsecret.dek,
-      kekversion: encsecret.kekversion,
-      description: req.body.description,
-      userid: req.body.userid,
-      expiresat: req.body.expiresat + 'T00:00:00.000Z',
-      active: req.body.active,
-      ipwhitelist: req.body.ipwhitelist || null,
-      timewhitelist: req.body.timewhitelist || null
-    }]
-  })
+  await PGDB.query('insert into apikeys (id, secret, secretiv, secretauthtag, algorithm, kmsid, dek, kekversion, description, userid, expiresat, active, ipwhitelist, timewhitelist, updatedat) ' +
+    ' values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, current_timestamp)',
+  [newid, encsecret.encrypted, encsecret.iv, encsecret.authTag, encsecret.algo, encsecret.kmsId, encsecret.dek, encsecret.kekversion, req.body.description,
+    req.body.userid, req.body.expiresat + 'T00:00:00.000Z', req.body.active, req.body.ipwhitelist || null, req.body.timewhitelist || null]
+  )
 
   await Events.add(req.user, Const.EV_ACTION_CREATE, Const.EV_ENTITY_APIKEY, newid)
   res.status(R.CREATED).send(R.ok({ id: newid, secret }))
@@ -176,9 +161,8 @@ export async function update (req, res, next) {
   const apikid = req.params.id
 
   // Search API key
-  const apik = await DB.apikeys.findUnique({
-    where: { id: apikid }
-  })
+  const apikRes = await PGDB.query('select * from apikeys where id=$1', [apikid])
+  const apik = apikRes.rows[0] || null
 
   if (apik === null) {
     res.status(R.NOT_FOUND).send(R.ko('API key not found'))
@@ -218,12 +202,14 @@ export async function update (req, res, next) {
     updateStruct.timewhitelist = req.body.timewhitelist || null
   }
 
-  await DB.apikeys.updateMany({
-    data: updateStruct,
-    where: {
-      id: apikid
-    }
-  })
+  await PGDB.query('update apikeys set description=$1, userid=$2, expiresat=$3, active=$4, ipwhitelist=$5, timewhitelist=$6 where id=$7',
+    [updateStruct.description || apik.description,
+      updateStruct.userid || apik.userid,
+      updateStruct.expiresat || apik.expiresat,
+      updateStruct.active !== undefined ? updateStruct.active : apik.active,
+      updateStruct.ipwhitelist || apik.ipwhitelist,
+      updateStruct.timewhitelist || apik.timewhitelist,
+      apikid])
 
   await Events.add(req.user, Const.EV_ACTION_UPDATE, Const.EV_ENTITY_APIKEY, apikid)
   res.send(R.ok())
@@ -251,9 +237,8 @@ export async function remove (req, res, next) {
   const apikid = req.params.id
 
   // Search API key
-  const apik = await DB.apikeys.findUnique({
-    where: { id: apikid }
-  })
+  const apikRes = await PGDB.query('select id from apikeys where id=$1', [apikid])
+  const apik = apikRes.rows[0] || null
 
   if (apik === null) {
     res.status(R.NOT_FOUND).send(R.ko('API key not found'))
@@ -261,11 +246,7 @@ export async function remove (req, res, next) {
   }
 
   // Deletes API key
-  await DB.apikeys.delete({
-    where: {
-      id: apikid
-    }
-  })
+  await PGDB.query('delete from apikeys where id=$1', [apikid])
 
   await Events.add(req.user, Const.EV_ACTION_DELETE, Const.EV_ENTITY_APIKEY, apikid)
   res.send(R.ok())

@@ -14,7 +14,7 @@ import * as KMS from '../../../lib/kms/kms.mjs'
 
 import { isAdmin, isReadOnly } from '../../../lib/auth.mjs'
 import { newUuid7 } from '../../../lib/id.mjs'
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 
 /**
  * Get KMS
@@ -33,9 +33,8 @@ export async function get (req, res, next) {
   }
 
   // Search KMS
-  const kms = await DB.kms.findUnique({
-    where: { id: typeid }
-  })
+  let kms = await PGDB.query('select * from kms where id = $1', [typeid])
+  kms = kms.rows[0] || null
 
   if (!kms) {
     res.status(R.NOT_FOUND).send(R.ko('KMS not found'))
@@ -61,14 +60,14 @@ export async function list (req, res, next) {
 
   const search = req.query?.search ?? ''
 
-  const kms = await DB.kms.findMany({
-    where: {
-      description: { contains: search, mode: 'insensitive' }
-    },
-    orderBy: {
-      description: 'asc'
-    }
-  })
+  let kms
+  if (!search) {
+    const kmsResult = await PGDB.query('select * from kms order by description asc')
+    kms = kmsResult.rows || []
+  } else {
+    const kmsResult = await PGDB.query('select * from kms where description ilike $1 order by description asc', [`%${search}%`])
+    kms = kmsResult.rows || []
+  }
 
   if (kms.length === 0) {
     res.status(R.NOT_FOUND).send(R.ko('No KMS found'))
@@ -113,26 +112,17 @@ export async function create (req, res, next) {
 
   // Creates the KMS
   const newid = newUuid7()
-  await DB.kms.createMany({
-    data: [{
-      id: newid,
-      description: req.body.description,
-      type: req.body.type,
-      config: req.body.config,
-      active: req.body.active
-    }]
-  })
+  await PGDB.query(
+    'insert into kms (id, description, type, config, active, updatedat) values ($1, $2, $3, $4, $5, current_timestamp)',
+    [newid, req.body.description, req.body.type, req.body.config, req.body.active]
+  )
 
   // If active, set false all other KMS
   if (req.body.active === true) {
-    await DB.kms.updateMany({
-      where: {
-        id: { not: newid }
-      },
-      data: {
-        active: false
-      }
-    })
+    await PGDB.query(
+      'update kms set active = false where id != $1',
+      [newid]
+    )
   }
 
   KMS.resetWallet()
@@ -168,9 +158,8 @@ export async function update (req, res, next) {
   const kmsid = req.params.id
 
   // Search KMS
-  const kms = await DB.kms.findUnique({
-    where: { id: kmsid }
-  })
+  let kms = await PGDB.query('select * from kms where id = $1', [kmsid])
+  kms = kms.rows[0] || null
 
   if (kms === null) {
     res.status(R.NOT_FOUND).send(R.ko('KMS not found'))
@@ -192,23 +181,21 @@ export async function update (req, res, next) {
     updateStruct.active = req.body.active
   }
 
-  await DB.kms.update({
-    data: updateStruct,
-    where: {
-      id: kmsid
-    }
-  })
+  const setClause = Object.keys(updateStruct).map((key, index) => `${key} = $${index + 1}`).join(', ')
+  const values = Object.values(updateStruct)
+  if (setClause) {
+    await PGDB.query(
+      `update kms set ${setClause}, updatedat = current_timestamp where id = $${values.length + 1}`,
+      [...values, kmsid]
+    )
+  }
 
   // If active, set false all other KMS
   if (updateStruct.active === true) {
-    await DB.kms.updateMany({
-      where: {
-        id: { not: kmsid }
-      },
-      data: {
-        active: false
-      }
-    })
+    await PGDB.query(
+      'update kms set active = false where id != $1',
+      [kmsid]
+    )
   }
 
   KMS.resetWallet()
@@ -238,9 +225,8 @@ export async function remove (req, res, next) {
   const kmsid = req.params.id
 
   // Search KMS
-  const kms = await DB.kms.findUnique({
-    where: { id: kmsid }
-  })
+  let kms = await PGDB.query('select * from kms where id = $1', [kmsid])
+  kms = kms.rows[0] || null
 
   if (kms === null) {
     res.status(R.NOT_FOUND).send(R.ko('KMS not found'))
@@ -248,22 +234,15 @@ export async function remove (req, res, next) {
   }
 
   // Explicitly check that KMS is not used
-  const itms = await DB.items.findFirst({
-    where: {
-      kmsid
-    }
-  })
+  const itmsResult = await PGDB.query('select * from items where kmsid = $1', [kmsid])
+  const itms = itmsResult.rows[0] || null
   if (itms !== null) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('KMS is used, it cannot be deleted'))
     return
   }
 
   // Deletes KMS
-  await DB.kms.delete({
-    where: {
-      id: kmsid
-    }
-  })
+  await PGDB.query('delete from kms where id = $1', [kmsid])
 
   KMS.resetWallet()
   await Events.add(req.user, Const.EV_ACTION_DELETE, Const.EV_ENTITY_KMS, kmsid)

@@ -414,27 +414,29 @@ If any data is returned by the endpoint, it will be always encapsulated in the "
 ## 1. Pre-requisites
 
 In order to be able to install PassWeaver API:
-1. you need to install NodeJS and npm
-2. you need to have connectivity to a running PostgreSQL instance with tsvector extension enabled
+1. you need to install NodeJS >=24 and npm
+2. you need to have connectivity to a running PostgreSQL instance with tsvector extension enabled, with an empty database
 3. you'd better have connectivity to a running Redis instance
 
-## 2. Install
+## 2. Create an empty database in Postgresql instance
+
+Create an empty database in your Postgresql instance, ensuring tsvector extension is enabled
+
+## 3. Install
 
 Download the source at [this link](https://github.com/steunix/passweaver-api/releases/latest), possibly via `git clone` and install all dependencies with npm:
 
 `npm install`
 
-## 3. Setup environment variables
+## 4. Setup environment variables
 
 Passweaver API uses this environment variable:
 
 - `PASSWEAVERAPI_PRISMA_URL`: the database connection string in the form `postgresql://user:password@serverip:port/database`
 
-See [Prisma Documentation](https://www.prisma.io/docs/orm/overview/databases/postgresql#connection-details) for further details.
-
 If you're installing a production environment, don't forget to set variable `NODE_ENV` to `production`, since some of Passweaver API dependencies use that variable to optimize operations.
 
-## 4. Configure
+## 5. Configure
 
 Copy `config-skel.json` to `config.json` and adjust the options (all options are mandatory, unless a default is specified):
 
@@ -486,18 +488,6 @@ Copy `config-skel.json` to `config.json` and adjust the options (all options are
       to your API Key Client ID.
 - `prisma_options`: these settings will be passed to Prisma PGClient creation. See [Prisma documentation](https://www.prisma.io/docs/orm/reference/prisma-client-reference#prismaclient) for possible values.
 
-## 5. Prepare the database
-
-PassWeaver API uses PostgreSQL as RDBMS and Prisma ORM to access it.
-
-Create an empty database on your existent PostgreSQL instance, and set the environment variable `PASSWEAVERAPI_PRISMA_URL` (see above) accordingly.
-
-Then, in PassWeaver-API install directory, run the following commands:
-
-- `npx prisma db push`: creates the database objects
-- `npx prisma db seed`: add initial default data
-- `npx prisma generate`: generates Prisma code
-
 ## 6. Run PassWeaver API
 
 Run `node passweaver-api.mjs`.
@@ -514,11 +504,30 @@ If you need a GUI, have a look at [PassWeaver GUI](https://steunix.github.io/pas
 
 # Upgrade
 
-To upgrade Passweaver-API, run this in the installation folder:
+Version 3.0.0 removed the dependency on Prisma ORM, so instructions change depending on what version you are upgrading.
+
+## Version 2.x
+
+To upgrade Passweaver-API version 2.x.x to another v2.z.w
 
 - `git pull`: update source
 - `npm install`: upgrade the dependencies
-- `npx prisma generate`: update Prisma.io generated code
-- `npx prisma db push`: update database schema
+- `npx prisma generate`: generate Prisma.io code
+- `npx prisma db push`: update the db schema
+
+Restart the application
+
+## Version 3.x
+
+To upgrade Passweaver-API version 3.x.y to 3.z.w
+
+- `git pull`: update source
+- `npm install`: upgrade the dependencies
 
 Restart the application.
+
+## Version 2.x (old) to 3.x
+
+If you plan to upgrade from major 2 to major 3, first upgrade to at least 2.8.0, following the instruction above; then proceed with upgrade to 3.x.
+
+NOTE: upgrading from version before 2.8.0 to a 3.x will leave the database with missing fields, and the application will likely abort after some operations.

@@ -22,10 +22,18 @@ describe('Groups', function () {
     assert.strictEqual(res2.status, 200)
 
     const res3 = await agent
+      .get(`${global.host}/api/v1/groups/${group}`)
+      .set('Authorization', `Bearer ${global.adminJWT}`)
+      .catch(v => v)
+
+    assert.strictEqual(res3.status, 200)
+    assert.strictEqual(res3.body.data.description, 'updated')
+
+    const res4 = await agent
       .delete(`${global.host}/api/v1/groups/${group}`)
       .set('Authorization', `Bearer ${global.adminJWT}`)
 
-    assert.strictEqual(res3.status, 200)
+    assert.strictEqual(res4.status, 200)
   })
 
   it('Create, unauthorized', async () => {

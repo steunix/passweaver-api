@@ -15,7 +15,7 @@ import * as JV from '../../../lib/jsonvalidator.mjs'
 import * as Config from '../../../lib/config.mjs'
 import * as crypto from 'crypto'
 
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 
 /**
  * Unlock personal folder. A new JWT is sent containing the personal token.
@@ -32,10 +32,11 @@ export async function unlock (req, res, next) {
   }
 
   // Check user
-  const user = await DB.users.findUnique({
-    where: { id: req.user },
-    select: { personalsecret: true, personalseed: true }
-  })
+  let user = await PGDB.query(
+    'select personalsecret, personalseed from users where id = $1',
+    [req.user]
+  )
+  user = user.rows[0] || null
   if (user === null) {
     await Events.add(req.user, Const.EV_ACTION_UNLOCKNF, Const.EV_ENTITY_USER, req.user)
     res.status(R.UNAUTHORIZED).send(R.ko('Bad user or wrong password'))
@@ -70,10 +71,15 @@ export async function setPassword (req, res, next) {
   }
 
   // Check that personal password is not already set
-  const user = await DB.users.findUnique({
-    where: { id: req.user },
-    select: { personalseed: true, personalsecret: true }
-  })
+  let user = await PGDB.query(
+    'select personalsecret, personalseed from users where id = $1',
+    [req.user]
+  )
+  user = user.rows[0] || null
+  if (user === null) {
+    res.status(R.UNAUTHORIZED).send(R.unauthorized())
+    return
+  }
   if (user.personalsecret !== null) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('Personal password already set'))
     return
@@ -98,14 +104,10 @@ export async function setPassword (req, res, next) {
   // Hash personal password for checking future personal items unlock
   const hpwd = await Crypt.hashPassword(req.body.password)
 
-  await DB.users.update({
-    where: { id: req.user },
-    data: {
-      personalsecret: hpwd,
-      personalkey: ekey,
-      personalseed: seed
-    }
-  })
+  await PGDB.query(
+    'update users set personalsecret = $1, personalkey = $2, personalseed = $3 where id = $4',
+    [hpwd, ekey, seed, req.user]
+  )
 
   // Create new JWT token
   const token = await Auth.createToken(req.user, `${user.personalseed || ''}:${req.body.password}`)
@@ -132,10 +134,15 @@ export async function updatePassword (req, res, next) {
   }
 
   // Get personal key and decrypt using the current JWT
-  const user = await DB.users.findUnique({
-    where: { id: req.user },
-    select: { personalseed: true, personalkey: true }
-  })
+  let user = await PGDB.query(
+    'select personalsecret, personalseed, personalkey from users where id = $1',
+    [req.user]
+  )
+  user = user.rows[0] || null
+  if (user === null) {
+    res.status(R.UNAUTHORIZED).send(R.unauthorized())
+    return
+  }
   const pkey = await Crypt.decryptPersonalKey(Buffer.from(user.personalkey, 'base64'), req.personaltoken)
 
   // Create a random seed
@@ -153,14 +160,10 @@ export async function updatePassword (req, res, next) {
   // Personal password
   const pwd = await Crypt.hashPassword(req.body.password)
 
-  await DB.users.update({
-    where: { id: req.user },
-    data: {
-      personalsecret: pwd,
-      personalkey: ekey,
-      personalseed: seed
-    }
-  })
+  await PGDB.query(
+    'update users set personalsecret = $1, personalkey = $2, personalseed = $3 where id = $4',
+    [pwd, ekey, seed, req.user]
+  )
 
   // Create new JWT token
   const token = await Auth.createToken(req.user, `${user.personalseed || ''}:${req.body.password}`)
@@ -181,15 +184,10 @@ export async function resetPassword (req, res, next) {
     res.status(R.UNAUTHORIZED).send(R.unauthorized())
     return
   }
-
-  await DB.users.update({
-    where: { id: req.user },
-    data: {
-      personalsecret: null,
-      personalkey: null,
-      personalseed: null
-    }
-  })
+  await PGDB.query(
+    'update users set personalsecret = $1, personalkey = $2, personalseed = $3 where id = $4',
+    [null, null, null, req.user]
+  )
 
   await Events.add(req.user, Const.EV_ACTION_PERSRESET, Const.EV_ENTITY_USER, req.user)
 

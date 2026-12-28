@@ -13,7 +13,7 @@ import * as JV from '../../../lib/jsonvalidator.mjs'
 import * as Cache from '../../../lib/cache.mjs'
 
 import { isAdmin, isReadOnly } from '../../../lib/auth.mjs'
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 import { newUuid7 } from '../../../lib/id.mjs'
 
 /**
@@ -36,9 +36,8 @@ export async function get (req, res, next) {
   let itemtype
   if (!cache) {
     // Search item
-    itemtype = await DB.itemtypes.findUnique({
-      where: { id: typeid }
-    })
+    const itemtypeResult = await PGDB.query('select * from itemtypes where id = $1', [typeid])
+    itemtype = itemtypeResult.rows[0] || null
   } else {
     itemtype = cache.find(itm => {
       return itm.id === typeid
@@ -68,11 +67,8 @@ export async function list (req, res, next) {
 
   // Build cache if necessary
   if (!cache) {
-    itemtypes = await DB.itemtypes.findMany({
-      orderBy: {
-        description: 'asc'
-      }
-    })
+    const itemtypesResult = await PGDB.query('select * from itemtypes order by description asc')
+    itemtypes = itemtypesResult.rows || []
     await Cache.set('all', Cache.itemTypesKey, itemtypes)
   } else {
     itemtypes = cache
@@ -120,13 +116,10 @@ export async function create (req, res, next) {
 
   // Creates the item type
   const newid = newUuid7()
-  await DB.itemtypes.createMany({
-    data: {
-      id: newid,
-      description: req.body.description,
-      icon: req.body?.icon
-    }
-  })
+  await PGDB.query(
+    'insert into itemtypes (id, description, icon, updatedat) values ($1, $2, $3, current_timestamp)',
+    [newid, req.body.description, req.body?.icon]
+  )
 
   await Cache.resetItemTypes()
   await Events.add(req.user, Const.EV_ACTION_CREATE, Const.EV_ENTITY_ITEMTYPE, newid)
@@ -161,9 +154,8 @@ export async function update (req, res, next) {
   const typeid = req.params.id
 
   // Search item
-  const itemtypes = await DB.itemtypes.findUnique({
-    where: { id: typeid }
-  })
+  const itemtypesResult = await PGDB.query('select * from itemtypes where id = $1', [typeid])
+  const itemtypes = itemtypesResult.rows[0] || null
 
   if (itemtypes === null) {
     res.status(R.NOT_FOUND).send(R.ko('Item type not found'))
@@ -178,12 +170,20 @@ export async function update (req, res, next) {
   if (req.body.icon) {
     updateStruct.icon = req.body.icon
   }
-  await DB.itemtypes.updateMany({
-    data: updateStruct,
-    where: {
-      id: typeid
-    }
-  })
+
+  const setClauses = []
+  const values = []
+  let i = 1
+  for (const key in updateStruct) {
+    setClauses.push(`${key} = $${i}`)
+    values.push(updateStruct[key])
+    i++
+  }
+  values.push(typeid)
+  await PGDB.query(
+    `update itemtypes set ${setClauses.join(', ')}, updatedat = current_timestamp where id = $${i}`,
+    values
+  )
 
   await Cache.resetItemTypes()
   await Events.add(req.user, Const.EV_ACTION_UPDATE, Const.EV_ENTITY_ITEMTYPE, typeid)
@@ -212,31 +212,32 @@ export async function remove (req, res, next) {
   const typeid = req.params.id
 
   // Search items type
-  const itemtypes = await DB.itemtypes.findUnique({
-    where: { id: typeid }
-  })
+  const itemtypesResult = await PGDB.query('select * from itemtypes where id = $1', [typeid])
+  const itemtypes = itemtypesResult.rows[0] || null
 
   if (itemtypes === null) {
     res.status(R.NOT_FOUND).send(R.ko('Item type not found'))
     return
   }
 
-  await DB.$transaction(async (tx) => {
+  try {
+    await PGDB.query('begin')
     // Clear fields for existing items
-    await DB.items.updateMany({
-      data: { type: null },
-      where: {
-        type: typeid
-      }
-    })
+    await PGDB.query(
+      'update items set type = null where type = $1',
+      [typeid]
+    )
 
     // Deletes item
-    await DB.itemtypes.delete({
-      where: {
-        id: typeid
-      }
-    })
-  })
+    await PGDB.query(
+      'delete from itemtypes where id = $1',
+      [typeid]
+    )
+    await PGDB.query('commit')
+  } catch (e) {
+    await PGDB.query('rollback')
+    throw e
+  }
 
   await Cache.resetItemTypes()
   await Events.add(req.user, Const.EV_ACTION_DELETE, Const.EV_ENTITY_ITEMTYPE, typeid)

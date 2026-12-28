@@ -10,6 +10,6 @@ describe('Version', function () {
       .catch(v => v)
 
     assert.strictEqual(res1.status, 200)
-    assert(typeof res1.body?.version, 'string')
+    assert(typeof res1.body.version, 'string')
   })
 })
