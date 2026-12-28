@@ -415,12 +415,12 @@ If any data is returned by the endpoint, it will be always encapsulated in the "
 
 In order to be able to install PassWeaver API:
 1. you need to install NodeJS >=24 and npm
-2. you need to have connectivity to a running PostgreSQL instance with tsvector extension enabled
+2. you need to have connectivity to a running PostgreSQL instance with tsvector extension enabled, with an empty database
 3. you'd better have connectivity to a running Redis instance
 
 ## 2. Create an empty database in Postgresql instance
 
-Create an empty database in your Postgresql instance
+Create an empty database in your Postgresql instance, ensuring tsvector extension is enabled
 
 ## 3. Install
 
@@ -504,17 +504,30 @@ If you need a GUI, have a look at [PassWeaver GUI](https://steunix.github.io/pas
 
 # Upgrade
 
-## Same major version (2.x => 2.x or 3.x => 3.x)
+Version 3.0.0 removed the dependency on Prisma ORM, so instructions change depending on what version you are upgrading.
 
-To upgrade Passweaver-API within the same major version, run this in the installation folder:
+## Version 2.x
+
+To upgrade Passweaver-API version 2.x.x to another v2.z.w
+
+- `git pull`: update source
+- `npm install`: upgrade the dependencies
+- `npx prisma generate`: generate Prisma.io code
+- `npx prisma db push`: update the db schema
+
+Restart the application
+
+## Version 3.x
+
+To upgrade Passweaver-API version 3.x.y to 3.z.w
 
 - `git pull`: update source
 - `npm install`: upgrade the dependencies
 
 Restart the application.
 
-## Version 2.x to 3.x
+## Version 2.x (old) to 3.x
 
-If you plan to upgrade from major 2 to major 3, first upgrade to at least 2.8.0, then upgrade to 3.x with the same step.
+If you plan to upgrade from major 2 to major 3, first upgrade to at least 2.8.0, following the instruction above; then proceed with upgrade to 3.x.
 
-NOTE: upgrading from version <2.8.0 to a 3.x will leave the database with missing fields, and the application will likely abort after some operations.
+NOTE: upgrading from version before 2.8.0 to a 3.x will leave the database with missing fields, and the application will likely abort after some operations.
