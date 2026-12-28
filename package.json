@@ -29,7 +29,7 @@
     "is-cidr": "7.0.3",
     "is-in-subnet": "4.0.1",
     "jsonwebtoken": "9.0.3",
-    "ldapts": "9.3.6",
+    "ldapts": "9.3.11",
     "morgan": "1.12.1",
     "node-cache": "5.1.2",
     "pg": "8.23.1",
