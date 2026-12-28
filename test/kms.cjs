@@ -120,11 +120,21 @@ describe('KMS', () => {
     assert.strictEqual(res2.status, 200)
 
     const res3 = await agent
-      .delete(`${global.host}/api/v1/kms/${kmsId}`)
+      .get(`${global.host}/api/v1/kms/${kmsId}`)
       .set('Authorization', `Bearer ${global.adminJWT}`)
       .catch(v => v)
 
     assert.strictEqual(res3.status, 200)
+    assert.strictEqual(res3.status, 200)
+    assert.strictEqual(res3.body.data.description, 'test2')
+    assert.strictEqual(res3.body.data.config, '{ "key": "value2" }')
+
+    const res4 = await agent
+      .delete(`${global.host}/api/v1/kms/${kmsId}`)
+      .set('Authorization', `Bearer ${global.adminJWT}`)
+      .catch(v => v)
+
+    assert.strictEqual(res4.status, 200)
   })
 
   it('Update KMS unauthorized', async () => {
@@ -184,6 +194,8 @@ describe('KMS', () => {
       .catch(v => v)
 
     assert.strictEqual(res1.status, 200)
+    assert.ok(Array.isArray(res1.body.data))
+    assert.ok(res1.body.data.length >= 1)
   })
 
   it('List KMS, unauthorized', async () => {

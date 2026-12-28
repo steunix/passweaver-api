@@ -208,11 +208,19 @@ describe('Users', function () {
     assert.strictEqual(res2.status, 200)
 
     const res3 = await agent
-      .delete(`${global.host}/api/v1/users/${userId}`)
+      .get(`${global.host}/api/v1/users/${userId}`)
       .set('Authorization', `Bearer ${global.adminJWT}`)
       .catch(v => v)
 
     assert.strictEqual(res3.status, 200)
+    assert.strictEqual(res3.body.data.firstname, 'test2')
+
+    const res4 = await agent
+      .delete(`${global.host}/api/v1/users/${userId}`)
+      .set('Authorization', `Bearer ${global.adminJWT}`)
+      .catch(v => v)
+
+    assert.strictEqual(res4.status, 200)
   })
 
   it('Update user login', async () => {
