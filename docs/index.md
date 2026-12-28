@@ -424,7 +424,11 @@ Create an empty database in your Postgresql instance, ensuring tsvector extensio
 
 ## 3. Install
 
-Download the source at [this link](https://github.com/steunix/passweaver-api/releases/latest), possibly via `git clone` and install all dependencies with npm:
+Clone the repository:
+
+`git clone --depth 1 --branch stable https://github.com/steunix/passweaver-api.git`
+
+Then install package dependencies:
 
 `npm install`
 
@@ -496,7 +500,7 @@ If no error is reported, the API is up and running.
 
 ## 7. First login
 
-A default user `admin` has been created, with password `0`: of course you should change it as soon as possible.
+A default user `admin` has been automatically created, with password `0`: of course you should change it as soon as possible.
 
 ## 8. Need a GUI to handle your passwords?
 
@@ -510,7 +514,7 @@ Version 3.0.0 removed the dependency on Prisma ORM, so instructions change depen
 
 To upgrade Passweaver-API version 2.x.x to another v2.z.w
 
-- `git pull`: update source
+- `git checkout v2.x.x`: update source to version v2.x.x
 - `npm install`: upgrade the dependencies
 - `npx prisma generate`: generate Prisma.io code
 - `npx prisma db push`: update the db schema
@@ -521,7 +525,7 @@ Restart the application
 
 To upgrade Passweaver-API version 3.x.y to 3.z.w
 
-- `git pull`: update source
+- `git pull --ff-only origin stable`: update source
 - `npm install`: upgrade the dependencies
 
 Restart the application.
@@ -530,4 +534,4 @@ Restart the application.
 
 If you plan to upgrade from major 2 to major 3, first upgrade to at least 2.8.0, following the instruction above; then proceed with upgrade to 3.x.
 
-NOTE: upgrading from version before 2.8.0 to a 3.x will leave the database with missing fields, and the application will likely abort after some operations.
+**WARNING**: upgrading from version before 2.8.0 to a 3.x will leave the database with missing fields, and the application will likely abort after some operations.
