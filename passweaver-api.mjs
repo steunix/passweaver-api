@@ -38,12 +38,23 @@ import apikeys from './api/v1/routes/apikeys.mjs'
 import version from './api/v1/routes/version.mjs'
 import metrics from './api/v1/routes/metrics.mjs'
 
+import * as DB from './lib/db.mjs'
+
 export const app = Express()
 
 console.log(`PassWeaver API ${Config.packageJson().version} starting...`)
 
 // Read config
 const cfg = Config.get()
+
+// Ensure database is up
+if (!await DB.testConnection()) {
+  console.error('Failed to connect to the database, ensure it is running and accessible')
+  process.exit(1)
+}
+
+// Perform database schema migration
+await DB.migrateSchema()
 
 // Init cache
 await Cache.init()
