@@ -8,10 +8,11 @@
 
 import * as Folder from './folder.mjs'
 import * as Const from '../lib/const.mjs'
-import DB from '../lib/db.mjs'
+import { PGDB } from '../lib/db.mjs'
 import * as Crypt from '../lib/crypt.mjs'
 import * as crypto from 'crypto'
 import * as KMS from '../lib/kms/kms.mjs'
+import * as Rand from '../lib/id.mjs'
 
 /**
  * Update ts_vector fields for full text search
@@ -21,15 +22,12 @@ import * as KMS from '../lib/kms/kms.mjs'
 export async function updateFTS (id) {
   const idlist = [id]
 
-  const item = await DB.items.findUnique({
-    where: { id }
-  })
+  let item = await PGDB.query('select * from items where id=$1', [id])
+  item = item.rows[0]
 
   // Get all linked items
-  const linkedItems = await DB.items.findMany({
-    where: { linkeditemid: item.id }
-  })
-  linkedItems.forEach(li => idlist.push(li.id))
+  const linkedItems = await PGDB.query('select * from items where linkeditemid=$1', [item.id])
+  linkedItems.rows.forEach(li => idlist.push(li.id))
 
   const pfolders = await Folder.parents(item.folderid)
   let ftsf = ''
@@ -41,16 +39,23 @@ export async function updateFTS (id) {
   ftsf += item.title + ' ' + (item.metadata || '')
   const ftsi = item.title + ' ' + (item.metadata || '')
 
-  await DB.$transaction(async () => {
+  try {
+    await PGDB.query('begin')
     for (const itmid of idlist) {
-      await DB.$queryRaw`
-        insert into itemsfts (id,fts_vectorfull,fts_vectoritem)
-        values ( ${itmid}, to_tsvector('simple',${ftsf}), to_tsvector('simple',${ftsi}) )
-        on     conflict(id) do
-        update set fts_vectorfull = to_tsvector('simple',${ftsf}),
-          fts_vectoritem = to_tsvector('simple',${ftsi})`
+      await PGDB.query(
+        `insert into itemsfts (id,fts_vectorfull,fts_vectoritem)
+        values ($1, to_tsvector('simple',$2), to_tsvector('simple',$3))
+        on conflict(id) do
+        update set fts_vectorfull = to_tsvector('simple',$2),
+          fts_vectoritem = to_tsvector('simple',$3)`,
+        [itmid, ftsf, ftsi]
+      )
     }
-  })
+    await PGDB.query('commit')
+  } catch (err) {
+    await PGDB.query('rollback')
+    throw err
+  }
 }
 
 /**
@@ -65,7 +70,9 @@ export async function decrypt (item, req) {
 
   // If item is personal, decrypt with personal key
   if (item.personal) {
-    const user = await DB.users.findUnique({ where: { id: req.user }, select: { personalkey: true } })
+    let user = await PGDB.query('select personalkey from users where id=$1', [req.user])
+    user = user.rows[0]
+
     const pkey = Crypt.decryptPersonalKey(user.personalkey, req.personaltoken)
 
     // Decrypt with personal key
@@ -89,7 +96,9 @@ export async function decrypt (item, req) {
  */
 export async function encrypt (data, user, personaltoken) {
   if (user !== undefined) {
-    const usr = await DB.users.findUnique({ where: { id: user }, select: { personalkey: true } })
+    let usr = await PGDB.query('select personalkey from users where id=$1', [user])
+    usr = usr.rows[0]
+
     const pkey = Crypt.decryptPersonalKey(usr.personalkey, personaltoken)
 
     // Encrypt with AES-256-ECB, it does not require IV
@@ -109,14 +118,11 @@ export async function encrypt (data, user, personaltoken) {
  * @param {boolean} favorite Boolean value for favorite
  */
 export async function setFavorite (itemid, userid, favorite) {
-  await DB.itemsfav.deleteMany({
-    where: { itemid, userid }
-  })
+  await PGDB.query('delete from itemsfav where itemid=$1 and userid=$2', [itemid, userid])
 
   if (favorite) {
-    await DB.itemsfav.createMany({
-      data: [{ itemid, userid }]
-    })
+    const id = Rand.newUuid7()
+    await PGDB.query('insert into itemsfav (id, itemid, userid) values ($1, $2, $3)', [id, itemid, userid])
   }
 
   return true
@@ -128,14 +134,9 @@ export async function setFavorite (itemid, userid, favorite) {
  * @param {boolean} enterprise Boolean value for enterprise
  */
 export async function setEnterprise (itemid, enterprise) {
-  await DB.items.updateMany({
-    where: { id: itemid },
-    data: { enterprise }
-  })
+  await PGDB.query('update items set enterprise=$1 where id=$2', [enterprise, itemid])
   if (!enterprise) {
-    await DB.itemsedata.deleteMany({
-      where: { itemid }
-    })
+    await PGDB.query('delete from itemsedata where itemid=$1', [itemid])
   }
 
   return true
@@ -148,11 +149,8 @@ export async function setEnterprise (itemid, enterprise) {
  * @return {boolean} Favorite flag
  */
 export async function isFavorite (itemid, userid) {
-  const item = await DB.itemsfav.findFirst({
-    where: { itemid, userid }
-  })
-
-  return !!item
+  const res = await PGDB.query('select id from itemsfav where itemid=$1 and userid=$2', [itemid, userid])
+  return res.rows.length > 0
 }
 
 /**
@@ -162,25 +160,23 @@ export async function isFavorite (itemid, userid) {
  * @param {string} title Item title
  */
 export async function syncLinkedItems (itemid, itemtypeid, title) {
-  const linkedItems = await DB.items.findMany({
-    where: { linkeditemid: itemid },
-    select: { id: true }
-  })
+  let linkedItems = await PGDB.query('select id from items where linkeditemid=$1', [itemid])
+  linkedItems = linkedItems.rows
 
-  await DB.$transaction(async () => {
+  try {
+    await PGDB.query('begin')
+
     for (const li of linkedItems) {
       if (itemtypeid) {
-        await DB.items.update({
-          where: { id: li.id },
-          data: { type: itemtypeid }
-        })
+        await PGDB.query('update items set type=$1 where id=$2', [itemtypeid, li.id])
       }
       if (title) {
-        await DB.items.update({
-          where: { id: li.id },
-          data: { title }
-        })
+        await PGDB.query('update items set title=$1 where id=$2', [title, li.id])
       }
     }
-  })
+    await PGDB.query('commit')
+  } catch (err) {
+    await PGDB.query('rollback')
+    throw err
+  }
 }

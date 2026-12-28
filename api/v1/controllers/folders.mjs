@@ -15,8 +15,9 @@ import * as Cache from '../../../lib/cache.mjs'
 import * as Auth from '../../../lib/auth.mjs'
 import * as Const from '../../../lib/const.mjs'
 import * as JV from '../../../lib/jsonvalidator.mjs'
+import * as Rand from '../../../lib/id.mjs'
 
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 import { isReadOnly } from '../../../lib/auth.mjs'
 
 /**
@@ -30,9 +31,8 @@ export async function get (req, res, next) {
   const folderid = req.params.id
 
   // Search folder
-  const folder = await DB.folders.findUnique({
-    where: { id: folderid }
-  })
+  let folder = await PGDB.query('select * from folders where id=$1', [folderid])
+  folder = folder.rows[0] || null
   if (!folder) {
     res.status(R.NOT_FOUND).send(R.ko('Folder not found'))
     return
@@ -95,15 +95,13 @@ export async function create (req, res, next) {
 
   // Creates the folder
   const newid = newId()
-  await DB.folders.createMany({
-    data: [{
-      id: newid,
-      description: req.body.description,
-      personal: ispersonal,
-      parent: req.params.parent,
-      userid: ispersonal ? req.user : null
-    }]
-  })
+  await PGDB.query('insert into folders (id, description, personal, parent, userid, updatedat) values ($1, $2, $3, $4, $5, current_timestamp)', [
+    newid,
+    req.body.description,
+    ispersonal,
+    req.params.parent,
+    ispersonal ? req.user : null
+  ])
 
   await Events.add(req.user, Const.EV_ACTION_CREATE, Const.EV_ENTITY_FOLDER, newid)
   await Cache.resetFoldersTree()
@@ -145,9 +143,8 @@ export async function update (req, res, next) {
   }
 
   // Search folder
-  const folder = await DB.folders.findUnique({
-    where: { id: folderid }
-  })
+  let folder = await PGDB.query('select * from folders where id=$1', [folderid])
+  folder = folder.rows[0] || null
 
   if (!folder) {
     res.status(R.NOT_FOUND).send(R.ko('Folder not found'))
@@ -187,9 +184,8 @@ export async function update (req, res, next) {
     }
 
     // Search parent folder
-    const pfolder = await DB.folders.findUnique({
-      where: { id: req.body.parent }
-    })
+    let pfolder = await PGDB.query('select * from folders where id=$1', [req.body.parent])
+    pfolder = pfolder.rows[0] || null
     if (!pfolder) {
       res.status(R.NOT_FOUND).send(R.ko('Target folder not found'))
       return
@@ -216,21 +212,23 @@ export async function update (req, res, next) {
     }
   }
 
-  const updateStruct = {}
+  let sql = 'update folders set updatedat=current_timestamp '
+  const args = []
+
   if (req.body.description) {
-    updateStruct.description = req.body.description
+    sql += ' , description=$' + (args.length + 1)
+    args.push(req.body.description)
   }
   if (req.body.parent) {
-    updateStruct.parent = req.body.parent
+    sql += ' , parent=$' + (args.length + 1)
+    args.push(req.body.parent)
   }
 
+  sql += ' where id=$' + (args.length + 1)
+  args.push(folderid)
+
   // Update folder
-  await DB.folders.updateMany({
-    data: updateStruct,
-    where: {
-      id: folderid
-    }
-  })
+  await PGDB.query(sql, args)
 
   await Folder.updateFTS(folderid)
 
@@ -273,9 +271,8 @@ export async function remove (req, res, next) {
   }
 
   // Search folder
-  const folder = await DB.folders.findUnique({
-    where: { id: folderid }
-  })
+  let folder = await PGDB.query('select * from folders where id=$1', [folderid])
+  folder = folder.rows[0] || null
   if (!folder) {
     res.status(R.NOT_FOUND).send(R.ko('Folder not found'))
     return
@@ -301,34 +298,35 @@ export async function remove (req, res, next) {
   }
 
   // Search folder items
-  const items = await DB.items.findFirst({
-    where: { folderid }
-  })
+  let items = await PGDB.query('select * from items where folderid=$1 limit 1', [folderid])
+  items = items.rows[0] || null
   if (items !== null) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('Folder not empty, items found'))
     return
   }
 
   // Search children folders
-  const children = await DB.folders.findFirst({
-    where: { parent: folderid }
-  })
-  if (children !== null) {
+  const children = await PGDB.query('select * from folders where parent=$1 limit 1', [folderid])
+  const child = children.rows[0] || null
+  if (child !== null) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('Folder not empty, subfolders found'))
     return
   }
 
-  await DB.$transaction(async (tx) => {
+  try {
+    await PGDB.query('begin')
+
     // Deletes folder permissions
-    await DB.folderspermissions.deleteMany({
-      where: { folderid }
-    })
+    await PGDB.query('delete from folderspermissions where folderid=$1', [folderid])
 
     // Deletes folder
-    await DB.folders.delete({
-      where: { id: folderid }
-    })
-  })
+    await PGDB.query('delete from folders where id=$1', [folderid])
+
+    await PGDB.query('commit')
+  } catch (err) {
+    await PGDB.query('rollback')
+    throw err
+  }
 
   await Events.add(req.user, Const.EV_ACTION_DELETE, Const.EV_ENTITY_FOLDER, folderid)
   await Cache.resetFoldersTree()
@@ -380,27 +378,17 @@ export async function addGroup (req, res, next) {
   }
 
   // Checks is group is alread assigned
-  const perm = await DB.folderspermissions.findFirst({
-    where: {
-      folderid: req.params.folder,
-      groupid: req.params.group
-    },
-    select: { id: true }
-  })
+  let perm = await PGDB.query('select id from folderspermissions where folderid=$1 and groupid=$2 limit 1', [req.params.folder, req.params.group])
+  perm = perm.rows[0] || null
   if (perm) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('Group is already associated to folder'))
     return
   }
 
   // Adds the permission
-  await DB.folderspermissions.createMany({
-    data: [{
-      groupid: req.params.group,
-      folderid: req.params.folder,
-      read: req.body.read,
-      write: req.body.write
-    }]
-  })
+  const newId = Rand.newUuid7()
+  await PGDB.query('insert into folderspermissions (id, groupid, folderid, read, write, updatedat) values ($1, $2, $3, $4, $5, current_timestamp)',
+    [newId, req.params.group, req.params.folder, req.body.read, req.body.write])
 
   await Events.add(req.user, Const.EV_ACTION_CREATE, Const.EV_ENTITY_FOLDER, req.params.folder, req.params.group)
   await Cache.resetFoldersTree()
@@ -452,26 +440,15 @@ export async function setGroup (req, res, next) {
   }
 
   // Check if group is already assigned
-  const perm = await DB.folderspermissions.findFirst({
-    where: {
-      folderid: req.params.folder,
-      groupid: req.params.group
-    },
-    select: { id: true }
-  })
+  let perm = await PGDB.query('select id from folderspermissions where folderid=$1 and groupid=$2 limit 1', [req.params.folder, req.params.group])
+  perm = perm.rows[0] || null
   if (!perm) {
     res.status(R.UNPROCESSABLE_ENTITY).send(R.ko('Group is not associated to this folder'))
     return
   }
 
   // Update permissions
-  await DB.folderspermissions.update({
-    where: { id: perm.id },
-    data: {
-      read: req.body.read,
-      write: req.body.write
-    }
-  })
+  await PGDB.query('update folderspermissions set read=$1, write=$2, updatedat=current_timestamp where id=$3', [req.body.read, req.body.write, perm.id])
 
   await Events.add(req.user, Const.EV_ACTION_UPDATE, Const.EV_ENTITY_FOLDER, req.params.folder)
   await Cache.resetFoldersTree()
@@ -511,13 +488,8 @@ export async function removeGroup (req, res, next) {
   }
 
   // Checks is group is assigned
-  const perm = await DB.folderspermissions.findFirst({
-    where: {
-      folderid: req.params.folder,
-      groupid: req.params.group
-    },
-    select: { id: true }
-  })
+  let perm = await PGDB.query('select id from folderspermissions where folderid=$1 and groupid=$2 limit 1', [req.params.folder, req.params.group])
+  perm = perm.rows[0] || null
   if (perm === null) {
     res.status(R.NOT_FOUND).send(R.ko('Group is not associated to folder'))
     return
@@ -529,11 +501,7 @@ export async function removeGroup (req, res, next) {
     return
   }
 
-  await DB.folderspermissions.delete({
-    where: {
-      id: perm.id
-    }
-  })
+  await PGDB.query('delete from folderspermissions where id=$1', [perm.id])
 
   await Events.add(req.user, Const.EV_ACTION_DELETE, Const.EV_ENTITY_FOLDER, req.params.folder, req.params.group)
   await Cache.resetFoldersTree()
@@ -567,21 +535,14 @@ export async function groups (req, res, next) {
 
   // For each folder, group permissions are OR'ed
   for (const folder of parents) {
-    const groups = await DB.folderspermissions.findMany({
-      where: {
-        folderid: folder.id
-      },
-      include: {
-        groups: {},
-        folders: {}
-      }
-    })
+    let groups = await PGDB.query('select fp.id, fp.folderid, fp.groupid, fp.read, fp.write, g.description from folderspermissions fp join groups g on g.id = fp.groupid where fp.folderid=$1', [folder.id])
+    groups = groups.rows
 
     for (const group of groups) {
       const perm = perms.get(group.id) ?? { id: '', description: '', canmodify: false, inherited: false, read: false, write: false }
-      perm.id = group.groups.id
+      perm.id = group.groupid
       perm.canmodify = canmodify
-      perm.description = group.groups.description
+      perm.description = group.description
       perm.inherited = (group.folderid !== req.params.id)
       perm.read |= group.read
       perm.write |= group.write

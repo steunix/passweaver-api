@@ -8,7 +8,7 @@
 
 import * as Cache from '../lib/cache.mjs'
 import * as Const from '../lib/const.mjs'
-import DB from '../lib/db.mjs'
+import { PGDB } from '../lib/db.mjs'
 
 /**
  * Return true if group exists
@@ -16,11 +16,8 @@ import DB from '../lib/db.mjs'
  * @returns
  */
 export async function exists (id) {
-  const group = await DB.groups.findUnique({
-    where: { id },
-    select: { id: true }
-  })
-  return (group !== null)
+  const res = await PGDB.query('select id from groups where id=$1', [id])
+  return res.rows.length > 0
 }
 
 /**
@@ -36,9 +33,8 @@ export async function parents (id, includeSelf) {
     return array
   }
 
-  let group = await DB.groups.findUnique({
-    where: { id }
-  })
+  let group = await PGDB.query('select * from groups where id=$1', [id])
+  group = group.rows[0]
 
   // Adds itself if requested
   if (includeSelf) {
@@ -53,9 +49,8 @@ export async function parents (id, includeSelf) {
   // Search parents
   while (search) {
     try {
-      group = await DB.groups.findUnique({
-        where: { id: parentid }
-      })
+      group = await PGDB.query('select * from groups where id=$1', [parentid])
+      group = group.rows[0]
       group.tree_level = level++
       array.push(group)
 
@@ -89,11 +84,8 @@ export async function parents (id, includeSelf) {
 export async function children (id) {
   const ret = []
 
-  const groups = await DB.groups.findMany({
-    orderBy: {
-      description: 'asc'
-    }
-  })
+  let groups = await PGDB.query('select * from groups order by description asc')
+  groups = groups.rows
 
   // Recursive to get all children
   function addChildren (id) {
@@ -138,11 +130,8 @@ export async function tree (user) {
   }
 
   // Get groups
-  const data = await DB.groups.findMany({
-    orderBy: {
-      description: 'asc'
-    }
-  })
+  let data = await PGDB.query('select * from groups order by description asc')
+  data = data.rows
 
   // Builds tree from flat data
   const tree = []

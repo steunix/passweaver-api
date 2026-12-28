@@ -6,7 +6,7 @@
  * @copyright (c) 2023-2025 - Stefano Rivoir <rs4000@gmail.com>
  */
 
-import DB from '../lib/db.mjs'
+import { PGDB } from '../lib/db.mjs'
 import * as KMS from '../lib/kms/kms.mjs'
 import isInSubnet from 'is-in-subnet'
 import isCIDR from 'is-cidr'
@@ -19,22 +19,21 @@ import dateFormat from 'dateformat'
  * @returns
  */
 export async function search (description, userid) {
-  const where = {}
+  const args = []
+  let sql = 'select * from apikeys where 1=1 '
   if (description) {
-    where.description = { contains: description, mode: 'insensitive' }
+    sql += ' and description ilike $' + (args.length + 1)
+    args.push(`%${description}%`)
   }
   if (userid) {
-    where.userid = { equals: userid }
+    sql += ' and userid=$' + (args.length + 1)
+    args.push(userid)
   }
+  sql += ' order by description asc'
 
-  const apik = await DB.apikeys.findMany({
-    where,
-    orderBy: {
-      description: 'asc'
-    }
-  })
+  const apik = await PGDB.query(sql, args)
 
-  return apik
+  return apik.rows
 }
 
 /**
@@ -43,12 +42,8 @@ export async function search (description, userid) {
  * @returns {boolean} Returns true if API key exists, otherwise false
  */
 export async function exists (apikey) {
-  const apik = await DB.apikeys.findUnique({
-    where: { id: apikey },
-    select: { id: true }
-  })
-
-  return apik !== null
+  const res = await PGDB.query('select id from apikeys where id=$1', [apikey])
+  return res.rows.length > 0
 }
 
 /**
@@ -58,9 +53,8 @@ export async function exists (apikey) {
  * @returns {boolean} Returns if secret matches the API key secret
  */
 export async function checkSecret (apikey, secret) {
-  const apik = await DB.apikeys.findUnique({
-    where: { id: apikey }
-  })
+  const res = await PGDB.query('select * from apikeys where id=$1', [apikey])
+  const apik = res.rows[0] || null
 
   if (apik === null) {
     return false

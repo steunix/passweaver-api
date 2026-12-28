@@ -17,7 +17,7 @@ import * as Const from '../../../lib/const.mjs'
 import * as Crypt from '../../../lib/crypt.mjs'
 import * as Item from '../../../model/item.mjs'
 
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 
 /**
  * Generate a password
@@ -51,9 +51,14 @@ export async function info (req, res, next) {
     return
   }
 
-  const users = await DB.users.count()
-  const items = await DB.items.count()
-  const folders = await DB.folders.count()
+  let users = await PGDB.query('select count(*) cnt from users')
+  users = users.rows[0]?.cnt || 0
+
+  let items = await PGDB.query('select count(*) cnt from items')
+  items = items.rows[0]?.cnt || 0
+
+  let folders = await PGDB.query('select count(*) cnt from folders')
+  folders = folders.rows[0]?.cnt || 0
 
   const version = Config.packageJson().version
   const cache = await Cache.size()
@@ -212,12 +217,13 @@ export async function edata (req, res, next) {
   }
 
   const data = []
-  const itemsedata = await DB.$queryRaw`
+  let itemsedata = await PGDB.query(`
     select e.*, u.firstname, u.lastname
     from   itemsedata e
     join   users u
     on     u.id = e.userid
-    order  by u.id`
+    order  by u.id`)
+  itemsedata = itemsedata.rows || []
 
   for (const edata of itemsedata) {
     const ed = await Item.decrypt(edata, req)

@@ -22,7 +22,7 @@ import * as Metrics from '../../../lib/metrics.mjs'
 import * as Folder from '../../../model/folder.mjs'
 import * as GOAuth2 from 'google-auth-library'
 
-import DB from '../../../lib/db.mjs'
+import { PGDB } from '../../../lib/db.mjs'
 
 // Google OAuth2 setup
 let GOAuth2Client = null
@@ -71,10 +71,11 @@ export async function login (req, res, next) {
     }
 
     // Search the API key and check if it is active
-    const apik = await DB.apikeys.findUnique({
-      where: { id: data.apikey },
-      select: { userid: true, active: true, ipwhitelist: true, timewhitelist: true, description: true }
-    })
+    let apik = await PGDB.query(
+      'select userid, active, ipwhitelist, timewhitelist, description from apikeys where id = $1',
+      [data.apikey]
+    )
+    apik = apik.rows[0] || null
     apikeydescription = apik.description
 
     if (!apik.active) {
@@ -103,16 +104,17 @@ export async function login (req, res, next) {
     }
 
     // Get corresponding user
-    const user = await DB.users.findUnique({
-      where: { id: apik.userid },
-      select: { login: true, authmethod: true }
-    })
+    let user = await PGDB.query(
+      'select login, authmethod from users where id = $1',
+      [apik.userid]
+    )
+    user = user.rows[0] || null
 
     // Mark lastused on API key
-    await DB.apikeys.update({
-      where: { id: data.apikey },
-      data: { lastusedat: new Date() }
-    })
+    await PGDB.query(
+      'update apikeys set lastusedat = $1 where id = $2',
+      [new Date(), data.apikey]
+    )
 
     // Add event
     await Events.add(apik.userid, Const.EV_ACTION_LOGIN_APIKEY, Const.EV_ENTITY_APIKEY, data.apikey)
@@ -137,10 +139,11 @@ export async function login (req, res, next) {
       }
 
       // Get corresponding user
-      const user = await DB.users.findFirst({
-        where: { email: payload.email },
-        select: { login: true }
-      })
+      let user = await PGDB.query(
+        'select login from users where email = $1',
+        [payload.email]
+      )
+      user = user.rows[0] || null
 
       if (user === null) {
         await Events.add(payload.email, Const.EV_ACTION_LOGIN_USERNOTFOUND, Const.EV_ENTITY_USER, payload.email)
@@ -160,9 +163,11 @@ export async function login (req, res, next) {
   // - must not be an API key login
   // - must not be a Google OAuth2 login
   // - if the user exists, it must have LDAP as auth method, otherwise it may have provisioning enabled with LDAP as auth method
-  const userex = await DB.users.findUnique({
-    where: { login: data.username }
-  })
+  let userex = await PGDB.query(
+    'select * from users where login = $1',
+    [data.username]
+  )
+  userex = userex.rows[0] || null
   const checkLdap = !isapikey && !isGoogleToken && ((userex && userex.authmethod === 'ldap') || !userex)
 
   // Validate user password
@@ -229,14 +234,18 @@ export async function login (req, res, next) {
       res.status(R.UNAUTHORIZED).send(R.ko('Bad user or wrong password'))
       return
     } finally {
-      ldapClient.unbind()
+      if (ldapClient) {
+        ldapClient.unbind()
+      }
     }
   }
 
   // Now we can get the final user
-  const user = await DB.users.findUnique({
-    where: { login: data.username }
-  })
+  let user = await PGDB.query(
+    'select * from users where login = $1',
+    [data.username]
+  )
+  user = user.rows[0] || null
 
   // Check user
   if (user === null) {
