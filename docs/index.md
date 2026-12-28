@@ -8,10 +8,7 @@ It's **collaborative**, meaning that users are organized in groups and protected
 
 PassWeaver API is a standard REST API server: you can easily integrate it with your systems and let it act as a centralized password vault. Instead, for a ready to use, simple yet complete Web GUI to run along the API, have a look at the companion app [PassWeaver GUI](https://github.com/steunix/passweaver-gui).
 
-PassWeaver API is a NodeJS application, released under MIT license, and it uses these (great) opensource libraries, among several others:
-
-- Express, to manage HTTPS connections
-- Prisma, for ORM and DB access
+PassWeaver API is a NodeJS application, released under MIT license.
 
 See below for a full API documentation.
 
@@ -490,7 +487,6 @@ Copy `config-skel.json` to `config.json` and adjust the options (all options are
   - `google_oauth2`:
     - `enabled`: if true, the login endpoint will accept the token for authenticating with Google OAuth2 token. Note that you have to set "GOOGLE_CLIENT_ID" in your environment
       to your API Key Client ID.
-- `prisma_options`: these settings will be passed to Prisma PGClient creation. See [Prisma documentation](https://www.prisma.io/docs/orm/reference/prisma-client-reference#prismaclient) for possible values.
 
 ## 6. Run PassWeaver API
 
