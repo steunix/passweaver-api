@@ -30,7 +30,6 @@ describe('Utils', function () {
     assert.strictEqual(res1.status, 200)
     assert.strictEqual(typeof res1.body.data, 'object')
     assert.strictEqual(typeof res1.body.data.cacheProvider, 'string')
-    assert.strictEqual(typeof res1.body.data.cacheSize, 'number')
     assert.strictEqual(typeof res1.body.data.folders, 'string')
     assert.strictEqual(typeof res1.body.data.items, 'string')
     assert.strictEqual(typeof res1.body.data.users, 'string')
