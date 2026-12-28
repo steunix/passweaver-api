@@ -16,6 +16,7 @@ import * as Settings from '../../../lib/settings.mjs'
 import * as Const from '../../../lib/const.mjs'
 import * as Crypt from '../../../lib/crypt.mjs'
 import * as Item from '../../../model/item.mjs'
+import { needVersion } from '../../../lib/migration/migration.mjs'
 
 import { PGDB } from '../../../lib/db.mjs'
 
@@ -70,7 +71,8 @@ export async function info (req, res, next) {
     version,
     cacheProvider: Config.get().redis.enabled ? 'redis' : 'node-cache',
     cacheSize: cache,
-    startup: Config.get().startuptime
+    startup: Config.get().startuptime,
+    schemaVersion: needVersion
   }
 
   res.send(R.ok(data))
