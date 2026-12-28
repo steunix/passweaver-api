@@ -1,3 +1,9 @@
+-- Replace default KMS
+delete from kms where id='0197d44b-96b2-7602-9dda-dfed2a59e862';
+
+insert into kms (id, type, description, config, active, updatedat) values
+  ('0197d44b-96b2-7602-9dda-dfed2a59e862', 1, 'Local file key', '{"master_key_path":"/home/runner/work/_temp/key.txt"}', true, current_timestamp);
+
 -- Sample folders
 insert into folders (id, description, parent, updatedat) values
   ('sample1', 'Sample folder 1', '0', current_timestamp);
