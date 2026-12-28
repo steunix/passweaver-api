@@ -56,8 +56,7 @@ jobs:
         run: echo "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=" > ${RUNNER_TEMP}/key.txt
 
       - name: Create database
-        run: |
-          psql postgresql://postgres:postgres@localhost:5432/passweaver -c "create database if not exists passweaver;"
+        run: psql postgresql://postgres:postgres@localhost:5432/postgres -c "create database passweaver;"
 
       - name: Run PassweaverAPI
         run: npm start &
