@@ -419,7 +419,8 @@ export async function userTree (user) {
  */
 export async function groupTree (group) {
   // Get folders for cache
-  const allFolders = await PGDB.query('select * from folders')
+  let allFolders = await PGDB.query('select * from folders')
+  allFolders = allFolders.rows
 
   // Explicitly allowed folders
   const readFolders = await PGDB.query(`
